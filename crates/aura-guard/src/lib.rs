@@ -1405,6 +1405,117 @@ fn check_sensitive_file_permissions(
     }
 }
 
+pub const AURA_MANIFEST_CONTEXT: &[u8] = b"AuraStore manifest v1\x00";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SignedUpdateManifest {
+    pub version: String,
+    pub channel: String,
+    pub platform: String,
+    pub arch: String,
+    pub artifact_sha256: String,
+    pub release_notes: String,
+}
+
+fn parse_semver_tuple(v: &str) -> Result<(u64, u64, u64), GuardError> {
+    let clean = v
+        .trim()
+        .trim_start_matches('v')
+        .split('-')
+        .next()
+        .unwrap_or("");
+    let parts: Vec<&str> = clean.split('.').collect();
+    if parts.len() != 3 {
+        return Err(GuardError::Crypto(format!("Invalid semver '{}'", v)));
+    }
+    let maj = parts[0]
+        .parse::<u64>()
+        .map_err(|_| GuardError::Crypto(format!("Invalid semver '{}'", v)))?;
+    let min = parts[1]
+        .parse::<u64>()
+        .map_err(|_| GuardError::Crypto(format!("Invalid semver '{}'", v)))?;
+    let pat = parts[2]
+        .parse::<u64>()
+        .map_err(|_| GuardError::Crypto(format!("Invalid semver '{}'", v)))?;
+    Ok((maj, min, pat))
+}
+
+/// Verifies an Ed25519 signed update manifest using the canonical Aura domain separator
+/// (`"AuraStore manifest v1\x00"`), platform/arch match, and anti-downgrade version check.
+pub fn verify_update_manifest_ed25519(
+    manifest_payload: &[u8],
+    signature_base64: &str,
+    trusted_pubkey_base64: &str,
+    current_version: &str,
+) -> Result<SignedUpdateManifest, GuardError> {
+    let pub_bytes = BASE64_STD
+        .decode(trusted_pubkey_base64.trim())
+        .map_err(|e| GuardError::Crypto(format!("Invalid release public key base64: {}", e)))?;
+    let sig_bytes = BASE64_STD
+        .decode(signature_base64.trim())
+        .map_err(|e| GuardError::Crypto(format!("Invalid manifest signature base64: {}", e)))?;
+
+    let mut signed_msg = Vec::with_capacity(AURA_MANIFEST_CONTEXT.len() + manifest_payload.len());
+    signed_msg.extend_from_slice(AURA_MANIFEST_CONTEXT);
+    signed_msg.extend_from_slice(manifest_payload);
+
+    let key = signature::UnparsedPublicKey::new(&signature::ED25519, &pub_bytes);
+    key.verify(&signed_msg, &sig_bytes)
+        .map_err(|_| GuardError::InvalidProofOfPossession)?;
+
+    let manifest: SignedUpdateManifest = serde_json::from_slice(manifest_payload)
+        .map_err(|e| GuardError::Crypto(format!("Invalid manifest JSON: {}", e)))?;
+
+    if manifest.platform != std::env::consts::OS || manifest.arch != std::env::consts::ARCH {
+        return Err(GuardError::Crypto(format!(
+            "Update manifest target {}/{} does not match host {}/{}",
+            manifest.platform,
+            manifest.arch,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )));
+    }
+
+    let next_ver = parse_semver_tuple(&manifest.version)?;
+    let curr_ver = parse_semver_tuple(current_version)?;
+    if next_ver < curr_ver {
+        return Err(GuardError::Crypto(format!(
+            "Silent version downgrade rejected ({} < {})",
+            manifest.version, current_version
+        )));
+    }
+
+    Ok(manifest)
+}
+
+pub fn verify_artifact_sha256(
+    path: &Path,
+    expected_sha256_hex: &str,
+) -> Result<String, GuardError> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)
+        .map_err(|e| GuardError::Crypto(format!("Failed to open artifact: {}", e)))?;
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| GuardError::Crypto(format!("Failed reading artifact: {}", e)))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    let actual = hex::encode(ctx.finish().as_ref());
+    if actual != expected_sha256_hex.trim().to_ascii_lowercase() {
+        return Err(GuardError::Crypto(format!(
+            "Artifact SHA-256 mismatch: expected {}, got {}",
+            expected_sha256_hex, actual
+        )));
+    }
+    Ok(actual)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1517,5 +1628,49 @@ mod tests {
             .any(|v| v.id == "vuln-high-sessions"));
         // Jarvis is disabled by default -> honest status
         assert_eq!(status.jarvis_state, "Disabled");
+    }
+
+    #[test]
+    fn test_signed_update_manifest_ed25519_and_downgrade_protection() {
+        let rng = SystemRandom::new();
+        let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("ed25519");
+        let kp = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("kp");
+        let pub_b64 = BASE64_STD.encode(kp.public_key().as_ref());
+
+        let artifact_bytes = b"aura-server-release-binary-bytes";
+        let sha_hex = hex::encode(digest::digest(&digest::SHA256, artifact_bytes).as_ref());
+
+        let manifest = SignedUpdateManifest {
+            version: "0.2.0".to_string(),
+            channel: "rc2".to_string(),
+            platform: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            artifact_sha256: sha_hex.clone(),
+            release_notes: "RC2 security update".to_string(),
+        };
+        let payload_bytes = serde_json::to_vec(&manifest).expect("json");
+        let mut msg = AURA_MANIFEST_CONTEXT.to_vec();
+        msg.extend_from_slice(&payload_bytes);
+        let sig_b64 = BASE64_STD.encode(kp.sign(&msg).as_ref());
+
+        let verified = verify_update_manifest_ed25519(&payload_bytes, &sig_b64, &pub_b64, "0.1.0")
+            .expect("valid manifest");
+        assert_eq!(verified.version, "0.2.0");
+
+        // Tampered payload must fail
+        let mut tampered = payload_bytes.clone();
+        tampered[0] ^= 0x01;
+        assert!(verify_update_manifest_ed25519(&tampered, &sig_b64, &pub_b64, "0.1.0").is_err());
+
+        // Downgrade must fail
+        assert!(
+            verify_update_manifest_ed25519(&payload_bytes, &sig_b64, &pub_b64, "0.3.0").is_err()
+        );
+
+        // Artifact SHA-256 verification
+        let f = tempfile::NamedTempFile::new().expect("tmp");
+        std::fs::write(f.path(), artifact_bytes).expect("write");
+        assert!(verify_artifact_sha256(f.path(), &sha_hex).is_ok());
+        assert!(verify_artifact_sha256(f.path(), "0000").is_err());
     }
 }

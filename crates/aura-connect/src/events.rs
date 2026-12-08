@@ -30,6 +30,8 @@ pub enum EventKind {
     BackupCompleted,
     ServiceStatusChanged,
     EnvelopeDispatched,
+    SmartHubStateChanged,
+    JarvisAlert,
 }
 
 impl EventKind {
@@ -53,6 +55,8 @@ impl EventKind {
             EventKind::BackupCompleted => "backup.completed",
             EventKind::ServiceStatusChanged => "service.status_changed",
             EventKind::EnvelopeDispatched => "envelope",
+            EventKind::SmartHubStateChanged => "smarthub.state_changed",
+            EventKind::JarvisAlert => "jarvis.alert",
         }
     }
 }

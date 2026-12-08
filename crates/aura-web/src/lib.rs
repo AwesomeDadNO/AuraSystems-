@@ -5,13 +5,16 @@ pub mod errors;
 pub mod filesystem;
 pub mod guard;
 pub mod health;
+pub mod jarvis;
 pub mod media;
 pub mod remote;
 pub mod settings;
 pub mod setup;
+pub mod smarthub;
 pub mod static_assets;
 pub mod streaming;
 pub mod sync;
+pub mod updates;
 
 use aura_backup::BackupManager;
 use aura_connect::{
@@ -20,7 +23,9 @@ use aura_connect::{
 };
 use aura_db::Database;
 use aura_guard::{LocalSecretVault, PersistentServerIdentity};
+use aura_jarvis::JarvisService;
 use aura_media::ScanCoordinator;
+use aura_smarthub::SmartHubService;
 use aura_sync::SyncEngine;
 use axum::{
     extract::DefaultBodyLimit,
@@ -52,6 +57,8 @@ pub struct AppState {
     pub discovery: DiscoveryRegistry,
     pub p2p_pairing: P2pPairingEngine,
     pub scanner: ScanCoordinator,
+    pub jarvis: JarvisService,
+    pub smarthub: SmartHubService,
 }
 
 impl AppState {
@@ -102,6 +109,23 @@ impl AppState {
         };
         let p2p_pairing = P2pPairingEngine::new(host_device);
         let scanner = ScanCoordinator::new();
+        let docs_dir = {
+            let p = PathBuf::from("docs");
+            if p.exists() {
+                Some(p)
+            } else {
+                None
+            }
+        };
+        let jarvis = JarvisService::new(
+            db.clone(),
+            backups.clone(),
+            docs_dir,
+            db_path.clone(),
+            vault.key_file_path().map(|p| p.to_path_buf()),
+            https_port,
+        );
+        let smarthub = SmartHubService::new(db.clone(), vault.clone(), events.clone());
 
         Ok(Self {
             db,
@@ -119,6 +143,8 @@ impl AppState {
             discovery,
             p2p_pairing,
             scanner,
+            jarvis,
+            smarthub,
         })
     }
 }
@@ -311,7 +337,7 @@ pub fn create_router(state: AppState) -> Router {
             "/v1/profiles/:id/tmdb_rules",
             get(sync::get_profile_tmdb_rules).put(sync::put_profile_tmdb_rules),
         )
-        // AuraGuard, Encrypted Backups & Settings
+        // AuraGuard, Encrypted Backups, SmartHub, Jarvis, Updates & Settings
         .route("/guard/status", get(guard::get_guard_status))
         .route(
             "/backup",
@@ -322,6 +348,89 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/settings",
             get(settings::get_settings).post(settings::update_settings),
+        )
+        // Jarvis Local Security Intelligence
+        .route("/v1/jarvis/status", get(jarvis::get_jarvis_status))
+        .route(
+            "/v1/jarvis/config",
+            get(jarvis::get_jarvis_status).post(jarvis::update_jarvis_config),
+        )
+        .route("/v1/jarvis/models", get(jarvis::list_jarvis_models))
+        .route(
+            "/v1/jarvis/models/verify",
+            post(jarvis::verify_jarvis_model_handler),
+        )
+        .route("/v1/jarvis/events", get(jarvis::list_jarvis_events))
+        .route(
+            "/v1/jarvis/events/:id/feedback",
+            post(jarvis::feedback_jarvis_event),
+        )
+        .route("/v1/jarvis/baselines", get(jarvis::list_jarvis_baselines))
+        .route(
+            "/v1/jarvis/baselines/reset",
+            post(jarvis::reset_jarvis_baselines),
+        )
+        .route("/v1/jarvis/chat", post(jarvis::jarvis_chat_handler))
+        .route(
+            "/v1/jarvis/conversations",
+            get(jarvis::list_jarvis_conversations),
+        )
+        .route(
+            "/v1/jarvis/conversations/:id",
+            get(jarvis::get_jarvis_conversation).delete(jarvis::delete_jarvis_conversation),
+        )
+        .route(
+            "/v1/jarvis/remediations",
+            get(jarvis::list_jarvis_remediations).post(jarvis::propose_jarvis_remediation),
+        )
+        .route(
+            "/v1/jarvis/remediations/:id/approve",
+            post(jarvis::approve_jarvis_remediation),
+        )
+        .route(
+            "/v1/jarvis/remediations/:id/reject",
+            post(jarvis::reject_jarvis_remediation),
+        )
+        .route(
+            "/v1/jarvis/remediations/:id/rollback",
+            post(jarvis::rollback_jarvis_remediation),
+        )
+        .route(
+            "/v1/jarvis/notifications",
+            get(jarvis::list_jarvis_notifications),
+        )
+        .route("/v1/jarvis/audit", get(jarvis::list_jarvis_audit))
+        // SmartHub (Home Assistant & Matter-via-HA)
+        .route("/v1/smarthub/status", get(smarthub::get_smarthub_status))
+        .route(
+            "/v1/smarthub/config",
+            get(smarthub::get_smarthub_status).post(smarthub::configure_smarthub),
+        )
+        .route(
+            "/v1/smarthub/test",
+            post(smarthub::test_smarthub_connection),
+        )
+        .route("/v1/smarthub/sync", post(smarthub::sync_smarthub_now))
+        .route("/v1/smarthub/rooms", get(smarthub::list_smarthub_rooms))
+        .route("/v1/smarthub/devices", get(smarthub::list_smarthub_devices))
+        .route(
+            "/v1/smarthub/devices/:entity_id/command",
+            post(smarthub::execute_smarthub_command),
+        )
+        .route(
+            "/v1/smarthub/scenes/:entity_id/activate",
+            post(smarthub::activate_smarthub_scene),
+        )
+        .route(
+            "/v1/smarthub/preferences",
+            get(smarthub::get_smarthub_preferences).put(smarthub::update_smarthub_preferences),
+        )
+        // Signed Updates & Recovery
+        .route("/v1/updates/status", get(updates::get_updates_status))
+        .route("/v1/updates/verify", post(updates::verify_update_handler))
+        .route(
+            "/v1/updates/:id/rollback",
+            post(updates::rollback_update_handler),
         )
         .fallback(static_assets::api_not_found_handler);
 

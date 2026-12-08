@@ -335,3 +335,215 @@ pub struct ServerConfigRecord {
     pub video_dir: Option<String>,
     pub backup_retention_count: usize,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisConfigRecord {
+    pub enabled: bool,
+    pub autonomy_mode: String,
+    pub active_model_id: Option<String>,
+    pub runtime_backend: String,
+    pub runtime_endpoint: String,
+    pub runtime_binary_path: Option<String>,
+    pub models_dir: Option<String>,
+    pub max_context_tokens: usize,
+    pub inference_timeout_ms: u64,
+    pub max_queue_depth: usize,
+    pub learning_started_at: i64,
+    pub min_learning_events: i64,
+    pub baseline_frozen: bool,
+    pub conversation_retention_days: i64,
+    pub event_retention_days: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisModelRecord {
+    pub id: String,
+    pub name: String,
+    pub tier: String,
+    pub filename: String,
+    pub local_path: Option<String>,
+    pub expected_sha256: String,
+    pub verified_sha256: Option<String>,
+    pub size_bytes: u64,
+    pub min_ram_gb: u32,
+    pub quantization: String,
+    pub context_length: u32,
+    pub provenance_url: String,
+    pub license: String,
+    pub installed: bool,
+    pub verified: bool,
+    pub verified_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisBaselineRecord {
+    pub metric_key: String,
+    pub subject_id: String,
+    pub sample_count: i64,
+    pub mean: f64,
+    pub m2: f64,
+    pub histogram_json: String,
+    pub false_positive_adjustments: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisSecurityEventRecord {
+    pub id: String,
+    pub category: String,
+    pub severity: String,
+    pub source: String,
+    pub subject_id: Option<String>,
+    pub title: String,
+    pub summary: String,
+    pub evidence_json: String,
+    pub anomaly_score: f64,
+    pub baseline_confidence: f64,
+    pub recommended_action: Option<String>,
+    pub status: String,
+    pub dedup_key: Option<String>,
+    pub occurrence_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisConversationRecord {
+    pub id: String,
+    pub user_id: Option<i64>,
+    pub profile_id: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisMessageRecord {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: String,
+    pub content: String,
+    pub citations_json: String,
+    pub inference_backend: String,
+    pub latency_ms: i64,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisRemediationRecord {
+    pub id: String,
+    pub event_id: Option<String>,
+    pub action_type: String,
+    pub risk_level: String,
+    pub autonomy_mode: String,
+    pub status: String,
+    pub target_id: Option<String>,
+    pub parameters_json: String,
+    pub explanation: String,
+    pub recovery_backup_id: Option<String>,
+    pub validation_report_json: String,
+    pub approved_by: Option<String>,
+    pub created_at: i64,
+    pub executed_at: Option<i64>,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisAuditRecord {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub outcome: String,
+    pub details_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JarvisNotificationRecord {
+    pub id: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub dedup_key: String,
+    pub event_id: Option<String>,
+    pub remediation_id: Option<String>,
+    pub read: bool,
+    pub occurrence_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SmartHubConfigRecord {
+    pub enabled: bool,
+    pub provider: String,
+    pub base_url: String,
+    pub encrypted_token: Option<Vec<u8>>,
+    pub verify_tls: bool,
+    pub connection_state: String,
+    pub ha_version: Option<String>,
+    pub location_name: Option<String>,
+    pub matter_via_ha_detected: bool,
+    pub matter_entity_count: usize,
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SmartHubRoomRecord {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub sort_order: i32,
+    pub source: String,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SmartHubEntityRecord {
+    pub entity_id: String,
+    pub domain: String,
+    pub device_kind: String,
+    pub friendly_name: String,
+    pub room_id: Option<String>,
+    pub room_name: Option<String>,
+    pub protocol_source: String,
+    pub available: bool,
+    pub is_security_sensitive: bool,
+    pub state: String,
+    pub capabilities_json: String,
+    pub attributes_json: String,
+    pub last_changed_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SmartHubProfilePrefsRecord {
+    pub profile_id: String,
+    pub favorite_entities_json: String,
+    pub pinned_scenes_json: String,
+    pub room_order_json: String,
+    pub hidden_entities_json: String,
+    pub dashboard_cards_json: String,
+    pub revision: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SystemUpdateRecord {
+    pub id: String,
+    pub version: String,
+    pub channel: String,
+    pub platform: String,
+    pub arch: String,
+    pub artifact_sha256: String,
+    pub manifest_signature_valid: bool,
+    pub recovery_backup_id: Option<String>,
+    pub status: String,
+    pub notes: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}

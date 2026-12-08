@@ -48,6 +48,9 @@ pub async fn detailed_health_handler(
     let ts = detect_tailscale_status(state.https_port);
     let cfg = state.db.get_server_config()?;
 
+    let sh_status = state.smarthub.status().ok();
+    let j_status = state.jarvis.status_report().ok();
+
     Ok(Json(serde_json::json!({
         "liveness": "ok",
         "readiness": if db_ok { "ready" } else { "degraded" },
@@ -75,7 +78,7 @@ pub async fn detailed_health_handler(
         "auraguard": {
             "status": "operational",
             "tls_active": state.tls_operational,
-            "jarvis_state": if cfg.jarvis_enabled { "Not installed" } else { "Disabled" },
+            "jarvis_state": j_status.as_ref().map(|j| j.runtime.active_backend.clone()).unwrap_or_else(|| if cfg.jarvis_enabled { "Enabled".to_string() } else { "Disabled".to_string() }),
         },
         "backup": {
             "status": backup.status,
@@ -90,7 +93,7 @@ pub async fn detailed_health_handler(
             },
             "musicbrainz_enabled": cfg.musicbrainz_enabled,
             "tmdb_enabled": cfg.tmdb_enabled && cfg.tmdb_api_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
-            "smart_home": "not_configured",
+            "smarthub": sh_status.map(|s| s.connection_state).unwrap_or_else(|| "not_configured".to_string()),
         }
     })))
 }

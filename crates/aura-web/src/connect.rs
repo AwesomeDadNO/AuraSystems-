@@ -140,7 +140,7 @@ pub async fn start_pairing_code_handler(
     enforce_same_origin_for_cookie_mutation(&headers)?;
     let admin = require_admin(&headers, &state)?;
     let cfg = state.db.get_server_config()?;
-    let ttl_secs = 300i64;
+    let ttl_secs = 600i64;
     let (code, info) = state
         .db
         .issue_pairing_code(admin.user_id, &admin.profile_id, ttl_secs)?;
@@ -162,7 +162,7 @@ pub async fn start_pairing_code_handler(
         "INFO",
         "pairing_started",
         &format!(
-            "Administrator '{}' opened a 5-minute device pairing session.",
+            "Administrator '{}' opened a 10-minute (600s) device pairing session.",
             admin.username
         ),
     );
@@ -337,6 +337,25 @@ pub async fn claim_pairing_code_handler(
         }),
     );
 
+    let backups = state.backups.clone();
+    let db_clone = state.db.clone();
+    let reason = format!("Automatic backup after pairing device '{}'", dev_record.id);
+    let auto_backup =
+        tokio::task::spawn_blocking(move || backups.create_encrypted_backup(&db_clone, &reason))
+            .await
+            .ok()
+            .and_then(|r| match r {
+                Ok(summary) => Some(serde_json::json!({
+                    "status": "backup_completed",
+                    "filename": summary.filename,
+                    "sha256": summary.sha256,
+                })),
+                Err(err) => {
+                    tracing::warn!("Automatic post-pairing backup failed: {}", err);
+                    None
+                }
+            });
+
     let cfg = state.db.get_server_config()?;
     Ok(Json(LinkClaimResponse {
         status: "paired".to_string(),
@@ -356,6 +375,7 @@ pub async fn claim_pairing_code_handler(
             can_stream: true,
             can_remote: true,
         },
+        backup: auto_backup,
     }))
 }
 
@@ -430,6 +450,13 @@ pub async fn p2p_pair_confirm_handler(
     state
         .discovery
         .set_connection_state(&rec.id, ConnectionState::Connected);
+
+    let backups = state.backups.clone();
+    let db_clone = state.db.clone();
+    let reason = format!("Automatic backup after P2P pairing device '{}'", rec.id);
+    let _ =
+        tokio::task::spawn_blocking(move || backups.create_encrypted_backup(&db_clone, &reason))
+            .await;
 
     let cfg = state.db.get_server_config().ok();
     let host_dev = aura_connect::DeviceInfo {

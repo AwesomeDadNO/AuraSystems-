@@ -109,6 +109,8 @@ pub struct LinkClaimResponse {
     pub name: String,
     pub server: ClaimServerInfo,
     pub device: ClaimDeviceInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<serde_json::Value>,
 }
 
 /// Exact `/api/auraconnect/hello` wire schema required by `AuraCoreClient.kt:373`.

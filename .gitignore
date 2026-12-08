@@ -1,7 +1,8 @@
 /target/
+/dist/
 /data/
 /models/
-/graphify-out/
+graphify-out/
 /Aura/
 *.db
 *.db-shm

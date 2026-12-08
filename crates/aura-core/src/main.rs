@@ -122,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
 
     let spki_pin = state.identity.spki_pin.clone();
+    state.smarthub.start_live_sync();
     let app = create_router(state);
 
     let handle = axum_server::Handle::new();

@@ -3,7 +3,7 @@ use rand::RngCore;
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
 
 fn table_exists(tx: &Transaction<'_>, table: &str) -> Result<bool, DbError> {
     let count: i64 = tx.query_row(
@@ -115,6 +115,16 @@ pub fn run_migrations(conn: &mut Connection, db_file_path: Option<&Path>) -> Res
         apply_v4(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (4, 'v4_aurasync_and_backups', ?1)",
+            params![now],
+        )?;
+        tx.commit()?;
+    }
+
+    if current_version < 5 {
+        let tx = conn.transaction()?;
+        apply_v5(&tx, now)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (5, 'v5_jarvis_smarthub_and_updates', ?1)",
             params![now],
         )?;
         tx.commit()?;
@@ -606,5 +616,237 @@ fn apply_v4(tx: &Transaction<'_>) -> Result<(), DbError> {
             created_at INTEGER NOT NULL
         );",
     )?;
+    Ok(())
+}
+
+fn apply_v5(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jarvis_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            autonomy_mode TEXT NOT NULL DEFAULT 'monitor',
+            active_model_id TEXT,
+            runtime_backend TEXT NOT NULL DEFAULT 'auto',
+            runtime_endpoint TEXT NOT NULL DEFAULT 'http://127.0.0.1:8091',
+            runtime_binary_path TEXT,
+            models_dir TEXT,
+            max_context_tokens INTEGER NOT NULL DEFAULT 4096,
+            inference_timeout_ms INTEGER NOT NULL DEFAULT 15000,
+            max_queue_depth INTEGER NOT NULL DEFAULT 8,
+            learning_started_at INTEGER NOT NULL,
+            min_learning_events INTEGER NOT NULL DEFAULT 20,
+            baseline_frozen INTEGER NOT NULL DEFAULT 0,
+            conversation_retention_days INTEGER NOT NULL DEFAULT 30,
+            event_retention_days INTEGER NOT NULL DEFAULT 90,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS jarvis_models (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            local_path TEXT,
+            expected_sha256 TEXT NOT NULL,
+            verified_sha256 TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            min_ram_gb INTEGER NOT NULL,
+            quantization TEXT NOT NULL,
+            context_length INTEGER NOT NULL,
+            provenance_url TEXT NOT NULL,
+            license TEXT NOT NULL,
+            installed INTEGER NOT NULL DEFAULT 0,
+            verified INTEGER NOT NULL DEFAULT 0,
+            verified_at INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS jarvis_baselines (
+            metric_key TEXT NOT NULL,
+            subject_id TEXT NOT NULL DEFAULT 'global',
+            sample_count INTEGER NOT NULL DEFAULT 0,
+            mean REAL NOT NULL DEFAULT 0.0,
+            m2 REAL NOT NULL DEFAULT 0.0,
+            histogram_json TEXT NOT NULL DEFAULT '{}',
+            false_positive_adjustments INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (metric_key, subject_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS jarvis_security_events (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            source TEXT NOT NULL,
+            subject_id TEXT,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            anomaly_score REAL NOT NULL DEFAULT 0.0,
+            baseline_confidence REAL NOT NULL DEFAULT 0.0,
+            recommended_action TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            dedup_key TEXT,
+            occurrence_count INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_events_status ON jarvis_security_events(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_jarvis_events_dedup ON jarvis_security_events(dedup_key);
+
+        CREATE TABLE IF NOT EXISTS jarvis_conversations (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER,
+            profile_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_conv_profile ON jarvis_conversations(profile_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS jarvis_messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES jarvis_conversations(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            citations_json TEXT NOT NULL DEFAULT '[]',
+            inference_backend TEXT NOT NULL,
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_msg_conv ON jarvis_messages(conversation_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS jarvis_remediations (
+            id TEXT PRIMARY KEY,
+            event_id TEXT,
+            action_type TEXT NOT NULL,
+            risk_level TEXT NOT NULL,
+            autonomy_mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            target_id TEXT,
+            parameters_json TEXT NOT NULL DEFAULT '{}',
+            explanation TEXT NOT NULL,
+            recovery_backup_id TEXT,
+            validation_report_json TEXT NOT NULL DEFAULT '{}',
+            approved_by TEXT,
+            created_at INTEGER NOT NULL,
+            executed_at INTEGER,
+            completed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_remediations_status ON jarvis_remediations(status, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS jarvis_audit_log (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT,
+            outcome TEXT NOT NULL,
+            details_json TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_audit_ts ON jarvis_audit_log(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS jarvis_notifications (
+            id TEXT PRIMARY KEY,
+            severity TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            dedup_key TEXT NOT NULL,
+            event_id TEXT,
+            remediation_id TEXT,
+            read INTEGER NOT NULL DEFAULT 0,
+            occurrence_count INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jarvis_notif_dedup ON jarvis_notifications(dedup_key, read);
+
+        CREATE TABLE IF NOT EXISTS smarthub_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            provider TEXT NOT NULL DEFAULT 'home_assistant',
+            base_url TEXT NOT NULL DEFAULT '',
+            encrypted_token BLOB,
+            verify_tls INTEGER NOT NULL DEFAULT 1,
+            connection_state TEXT NOT NULL DEFAULT 'not_configured',
+            ha_version TEXT,
+            location_name TEXT,
+            matter_via_ha_detected INTEGER NOT NULL DEFAULT 0,
+            matter_entity_count INTEGER NOT NULL DEFAULT 0,
+            last_sync_at INTEGER,
+            last_error TEXT,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS smarthub_rooms (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            icon TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'home_assistant',
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS smarthub_entities (
+            entity_id TEXT PRIMARY KEY,
+            domain TEXT NOT NULL,
+            device_kind TEXT NOT NULL,
+            friendly_name TEXT NOT NULL,
+            room_id TEXT,
+            room_name TEXT,
+            protocol_source TEXT NOT NULL DEFAULT 'home_assistant',
+            available INTEGER NOT NULL DEFAULT 1,
+            is_security_sensitive INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL DEFAULT '[]',
+            attributes_json TEXT NOT NULL DEFAULT '{}',
+            last_changed_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_smarthub_entities_room ON smarthub_entities(room_id, device_kind);
+
+        CREATE TABLE IF NOT EXISTS smarthub_profile_prefs (
+            profile_id TEXT PRIMARY KEY,
+            favorite_entities_json TEXT NOT NULL DEFAULT '[]',
+            pinned_scenes_json TEXT NOT NULL DEFAULT '[]',
+            room_order_json TEXT NOT NULL DEFAULT '[]',
+            hidden_entities_json TEXT NOT NULL DEFAULT '[]',
+            dashboard_cards_json TEXT NOT NULL DEFAULT '[]',
+            revision INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS system_update_records (
+            id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            arch TEXT NOT NULL,
+            artifact_sha256 TEXT NOT NULL,
+            manifest_signature_valid INTEGER NOT NULL,
+            recovery_backup_id TEXT,
+            status TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )?;
+
+    tx.execute(
+        "INSERT OR IGNORE INTO jarvis_config (
+            id, enabled, autonomy_mode, runtime_backend, runtime_endpoint,
+            max_context_tokens, inference_timeout_ms, max_queue_depth,
+            learning_started_at, min_learning_events, baseline_frozen,
+            conversation_retention_days, event_retention_days, updated_at
+        ) VALUES (1, 0, 'monitor', 'auto', 'http://127.0.0.1:8091', 4096, 15000, 8, ?1, 20, 0, 30, 90, ?1)",
+        params![now],
+    )?;
+
+    tx.execute(
+        "INSERT OR IGNORE INTO smarthub_config (
+            id, enabled, provider, base_url, verify_tls, connection_state, updated_at
+        ) VALUES (1, 0, 'home_assistant', '', 1, 'not_configured', ?1)",
+        params![now],
+    )?;
+
     Ok(())
 }

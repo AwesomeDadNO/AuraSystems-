@@ -39,7 +39,10 @@ pub struct CompleteSetupRequest {
     pub video_dir: Option<String>,
     pub tmdb_api_key: Option<String>,
     pub jarvis_enabled: Option<bool>,
+    pub jarvis_autonomy_mode: Option<String>,
     pub tailscale_api_key: Option<String>,
+    pub smarthub_url: Option<String>,
+    pub smarthub_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +157,33 @@ pub async fn complete_setup_handler(
             user.username
         ),
     );
+
+    if let Ok(mut jcfg) = state.db.get_jarvis_config() {
+        jcfg.enabled = payload.jarvis_enabled.unwrap_or(false);
+        if let Some(ref mode) = payload.jarvis_autonomy_mode {
+            if let Some(parsed) = aura_jarvis::AutonomyMode::parse(mode) {
+                jcfg.autonomy_mode = parsed.as_str().to_string();
+            }
+        }
+        let _ = state.db.update_jarvis_config(&jcfg);
+        if let Ok(models) = aura_jarvis::ensure_catalog_seeded(&state.db) {
+            aura_jarvis::JarvisService::apply_runtime_from_config(
+                &state.jarvis.runtime,
+                &jcfg,
+                &models,
+            );
+        }
+    }
+
+    if let Some(ref sh_url) = payload.smarthub_url {
+        let trimmed = sh_url.trim();
+        if !trimmed.is_empty() {
+            let _ =
+                state
+                    .smarthub
+                    .configure(true, trimmed, payload.smarthub_token.as_deref(), true);
+        }
+    }
 
     // Trigger background initial media scan if libraries were configured
     let db_bg = state.db.clone();

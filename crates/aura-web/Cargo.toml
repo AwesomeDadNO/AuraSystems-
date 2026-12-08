@@ -8,7 +8,9 @@ aura-backup = { path = "../aura-backup" }
 aura-connect = { path = "../aura-connect" }
 aura-db = { path = "../aura-db" }
 aura-guard = { path = "../aura-guard" }
+aura-jarvis = { path = "../aura-jarvis" }
 aura-media = { path = "../aura-media" }
+aura-smarthub = { path = "../aura-smarthub" }
 aura-sync = { path = "../aura-sync" }
 axum = { version = "0.7", features = ["macros"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
@@ -30,5 +32,6 @@ tower-http = { version = "0.5", features = ["fs", "cors", "trace", "limit"] }
 tracing = "0.1"
 
 [dev-dependencies]
+ring = "0.17"
 tempfile = "3.12"
 tower = { version = "0.4", features = ["util"] }

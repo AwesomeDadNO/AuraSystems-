@@ -6,18 +6,18 @@
   <title>AuraServer — Local-First Hub</title>
   <style>
     :root {
-      --bg-top-left: #062922;
-      --bg-top-center: #072722;
-      --bg-top-right: #082922;
-      --bg-bottom: #0d0d0f;
-      --bg-deep: #0d0d0f;
-      --sidebar-bg: #1e2020;
-      --card-bg: #242424;
-      --card-border: #2e3231;
-      --tile-bg: #2a2d2c;
-      --accent: #ff7a00;
+      --bg-top-left: #12151a;
+      --bg-top-center: #16181d;
+      --bg-top-right: #14171d;
+      --bg-bottom: #16181d;
+      --bg-deep: #0f1113;
+      --sidebar-bg: #0f1113;
+      --card-bg: rgba(25, 28, 35, 0.9);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --tile-bg: #1f232b;
+      --accent: #ff8c00;
       --text-main: #f5f5f5;
-      --text-muted: #9aa09e;
+      --text-muted: #9aa0a6;
       --status-active: #22c55e;
       --status-warn: #f59e0b;
       --status-danger: #ef4444;
@@ -218,8 +218,10 @@
     }
 
     .nav-item.active {
-      background: var(--accent);
+      background: linear-gradient(135deg, rgba(255, 140, 0, 0.92), rgba(255, 94, 0, 0.78));
+      border: 1px solid rgba(255, 140, 0, 0.95);
       color: #FFF;
+      box-shadow: 0 4px 14px rgba(255, 140, 0, 0.25);
     }
 
     .sidebar-bottom {
@@ -540,10 +542,25 @@
         </div>
         <div style="display:flex; align-items:center; justify-content:space-between; background:var(--tile-bg); padding:10px 14px; border-radius:8px; border:1px solid var(--card-border); margin-bottom:14px; text-align:left;">
           <div>
-            <div style="font-size:12px; font-weight:600;">Opt-In Local Jarvis Learning</div>
-            <div style="font-size:11px; color:var(--text-muted);">Disabled by default; deterministic AuraGuard is always active</div>
+            <div style="font-size:12px; font-weight:600;">Opt-In Local Jarvis Security Intelligence</div>
+            <div style="font-size:11px; color:var(--text-muted);">Skippable; zero telemetry, no forced model downloads</div>
           </div>
           <label class="switch"><input type="checkbox" id="setup-jarvis"><span class="slider"></span></label>
+        </div>
+        <div class="form-group">
+          <label for="setup-jarvis-mode">Jarvis Autonomy Mode (Optional)</label>
+          <select id="setup-jarvis-mode" class="form-input">
+            <option value="monitor">Monitor (Observe &amp; Explain Only)</option>
+            <option value="guardian">Guardian (Safe Reversible Defenses)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="setup-smarthub-url">SmartHub Home Assistant URL (Optional — Skippable)</label>
+          <input type="url" id="setup-smarthub-url" class="form-input" placeholder="e.g. http://homeassistant.local:8123">
+        </div>
+        <div class="form-group">
+          <label for="setup-smarthub-token">Home Assistant Long-Lived Token (Optional)</label>
+          <input type="password" id="setup-smarthub-token" class="form-input" placeholder="Stored encrypted in LocalSecretVault">
         </div>
         <div class="form-group">
           <label for="setup-ts-key">Tailscale API Key (Optional — Remote Mesh Access)</label>
@@ -614,19 +631,22 @@
       <div class="nav-item active" id="nav-overview" title="Overview" onclick="switchView('overview')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
       </div>
-      <div class="nav-item" id="nav-home" title="Smart Home Integration" onclick="switchView('home')">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      </div>
-      <div class="nav-item" id="nav-media" title="AuraMedia Library" onclick="switchView('media')">
+      <div class="nav-item" id="nav-media" title="Media" onclick="switchView('media')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
       </div>
-      <div class="nav-item" id="nav-guard" title="AuraGuard Security" onclick="switchView('guard')">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-      </div>
-      <div class="nav-item" id="nav-connect" title="AuraConnect & Devices" onclick="switchView('connect')">
+      <div class="nav-item" id="nav-connect" title="Devices" onclick="switchView('connect')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
       </div>
-      <div class="nav-item" id="nav-backup" title="Encrypted Backups" onclick="switchView('backup')">
+      <div class="nav-item" id="nav-smarthub" title="SmartHub" onclick="switchView('smarthub')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      </div>
+      <div class="nav-item" id="nav-jarvis" title="Jarvis AI Security" onclick="switchView('jarvis')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2h2a2 2 0 0 1 2 2v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-6a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9" cy="13" r="1"/><circle cx="15" cy="13" r="1"/></svg>
+      </div>
+      <div class="nav-item" id="nav-guard" title="Security" onclick="switchView('guard')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      </div>
+      <div class="nav-item" id="nav-backup" title="Backup" onclick="switchView('backup')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
       </div>
     </div>
@@ -760,15 +780,100 @@
         </div>
       </div>
 
-      <!-- 2. SMART HOME BOUNDARY PANEL (ZERO FAKE DEVICES) -->
-      <div class="view-panel" id="view-home">
+      <!-- 2. SMARTHUB PANEL (HOME ASSISTANT + MATTER VIA HA) -->
+      <div class="view-panel" id="view-smarthub">
         <div class="card">
           <div class="card-header">
-            <div class="card-title" style="font-size:16px;">AuraHome Integration</div>
-            <span class="badge-status badge-muted" id="home-adapter-badge">Not Configured</span>
+            <div>
+              <div class="card-title" style="font-size:16px;">SmartHub — Local Home Automation</div>
+              <div style="font-size:12px; color:var(--text-muted);" id="sh-matter-note">Matter via Home Assistant: Checking...</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="badge-status badge-muted" id="sh-conn-badge">Not Configured</span>
+              <button class="action-btn" onclick="testSmartHub()">Test</button>
+              <button class="action-btn action-btn-primary" onclick="syncSmartHub()">Sync Now</button>
+            </div>
           </div>
-          <div id="home-status-banner" style="background:var(--tile-bg); border:1px solid var(--card-border); border-radius:12px; padding:16px; color:var(--text-muted); font-size:13px;">
-            Checking smart-home bridge status...
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:14px;">
+            <div>
+              <label style="font-size:11px; color:var(--text-muted); display:block; margin-bottom:4px;">Home Assistant URL</label>
+              <input type="url" id="sh-base-url" class="form-input" placeholder="http://homeassistant.local:8123">
+            </div>
+            <div>
+              <label style="font-size:11px; color:var(--text-muted); display:block; margin-bottom:4px;">Long-Lived Access Token (Encrypted in Vault)</label>
+              <input type="password" id="sh-token" class="form-input" placeholder="Leave blank to keep stored token">
+            </div>
+            <div style="display:flex; align-items:flex-end; gap:10px;">
+              <label style="display:flex; align-items:center; gap:6px; font-size:12px;">
+                <input type="checkbox" id="sh-enabled"> Enabled
+              </label>
+              <button class="action-btn action-btn-primary" onclick="saveSmartHubConfig()">Save SmartHub</button>
+            </div>
+          </div>
+          <div id="sh-msg" style="font-size:12px; color:var(--accent); margin-bottom:10px;"></div>
+          <div id="sh-devices-grid" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap:12px;">
+            <div style="color:var(--text-muted); font-size:13px;">Configure Home Assistant to discover real lights, climate, sensors, scenes, and Matter-via-HA entities.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2B. JARVIS LOCAL AI SECURITY PANEL -->
+      <div class="view-panel" id="view-jarvis">
+        <div class="top-grid">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Jarvis Runtime &amp; Autonomy</div>
+              <span class="badge-status badge-muted" id="jarvis-runtime-badge">Checking...</span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+                <input type="checkbox" id="jarvis-enabled-chk"> Enable Local Jarvis Intelligence
+              </label>
+              <div>
+                <label style="font-size:11px; color:var(--text-muted); display:block; margin-bottom:4px;">Autonomy Mode</label>
+                <select id="jarvis-autonomy-select" class="form-input">
+                  <option value="monitor">Monitor (Observe &amp; Explain)</option>
+                  <option value="guardian">Guardian (Low-Risk Reversible Defenses)</option>
+                  <option value="adaptive_guardian">Adaptive Guardian (Baseline-Guided)</option>
+                  <option value="advanced">Advanced (Isolated Patch Sandbox + Approval)</option>
+                </select>
+              </div>
+              <div style="font-size:12px; color:var(--text-muted);" id="jarvis-hw-info">Detecting host hardware...</div>
+              <div style="font-size:12px; color:var(--text-muted);" id="jarvis-baseline-info">Baseline confidence: -</div>
+              <div style="display:flex; gap:8px;">
+                <button class="action-btn action-btn-primary" onclick="saveJarvisConfig()">Save Policy</button>
+                <button class="action-btn" onclick="resetJarvisBaselines()">Reset Baselines</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="grid-column: span 2;">
+            <div class="card-header">
+              <div class="card-title">Conversational Local Security Assistant</div>
+              <span class="badge-status badge-active">Local-Only • Zero Telemetry</span>
+            </div>
+            <div id="jarvis-chat-log" style="height:220px; overflow-y:auto; background:var(--tile-bg); border:1px solid var(--card-border); border-radius:10px; padding:12px; margin-bottom:10px; font-size:13px; display:flex; flex-direction:column; gap:8px;">
+              <div style="color:var(--text-muted);">Ask Jarvis about AuraGuard status, paired devices, backups, SmartHub locks/sensors, or staged updates.</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="jarvis-chat-input" class="form-input" placeholder="e.g. Is everything secure right now?" onkeydown="if(event.key==='Enter')sendJarvisChat()">
+              <button class="action-btn action-btn-primary" onclick="sendJarvisChat()">Ask Jarvis</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lower-grid">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Local GGUF Model Catalog &amp; SHA-256 Verifier</div>
+            </div>
+            <div id="jarvis-models-list" style="display:flex; flex-direction:column; gap:8px; font-size:12px;"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Remediations &amp; Security Events</div>
+            </div>
+            <div id="jarvis-remediations-list" style="display:flex; flex-direction:column; gap:8px; font-size:12px;"></div>
           </div>
         </div>
       </div>
@@ -1111,7 +1216,8 @@
       if (nav) nav.classList.add('active');
 
       if (viewName === 'overview') fetchOverview();
-      if (viewName === 'home') fetchHomeStatus();
+      if (viewName === 'smarthub' || viewName === 'home') fetchSmartHub();
+      if (viewName === 'jarvis') fetchJarvis();
       if (viewName === 'media') fetchMedia();
       if (viewName === 'guard') fetchGuard();
       if (viewName === 'connect') fetchConnect();
@@ -1151,6 +1257,9 @@
         video_dir: document.getElementById('setup-video-dir').value.trim() || null,
         tmdb_api_key: document.getElementById('setup-tmdb-key').value.trim() || null,
         jarvis_enabled: document.getElementById('setup-jarvis').checked,
+        jarvis_autonomy_mode: document.getElementById('setup-jarvis-mode').value || 'monitor',
+        smarthub_url: document.getElementById('setup-smarthub-url').value.trim() || null,
+        smarthub_token: document.getElementById('setup-smarthub-token').value.trim() || null,
         tailscale_api_key: document.getElementById('setup-ts-key').value.trim() || null
       };
 
@@ -2061,6 +2170,201 @@
         setTimeout(() => { msg.style.display = 'none'; }, 2500);
         fetchSettings();
       }
+    }
+
+    // 2. SMARTHUB & JARVIS
+    let jarvisConversationId = null;
+
+    async function fetchSmartHub() {
+      try {
+        const res = await fetch('/api/v1/smarthub/status');
+        if (!res.ok) return;
+        const s = await res.json();
+        document.getElementById('sh-enabled').checked = !!s.enabled;
+        if (s.base_url) document.getElementById('sh-base-url').value = s.base_url;
+        const badge = document.getElementById('sh-conn-badge');
+        badge.innerText = s.connection_state || 'not_configured';
+        badge.className = 'badge-status ' + (s.connection_state === 'connected' ? 'badge-active' : 'badge-muted');
+        document.getElementById('sh-matter-note').innerText =
+          `Matter via Home Assistant: ${s.matter?.matter_entity_count || 0} entities • Direct Matter controller: ${s.matter?.direct_matter_controller || 'not_implemented_in_v1'}`;
+
+        const devRes = await fetch('/api/v1/smarthub/devices');
+        const grid = document.getElementById('sh-devices-grid');
+        if (devRes.ok) {
+          const data = await devRes.json();
+          const devs = data.devices || [];
+          if (devs.length === 0) {
+            grid.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">No SmartHub entities synced yet.</div>';
+          } else {
+            grid.innerHTML = devs.map(d => `
+              <div class="stat-tile">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <span class="stat-label">${escHtml(d.device_kind)}</span>
+                  ${d.protocol_source === 'matter_via_ha' ? '<span class="badge-status badge-active">Matter</span>' : ''}
+                </div>
+                <div style="font-weight:600; margin:4px 0;">${escHtml(d.friendly_name)}</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">State: <strong>${escHtml(d.state)}</strong> ${d.room_name ? '• ' + escHtml(d.room_name) : ''}</div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  ${d.domain === 'lock'
+                    ? `<button class="action-btn" onclick="sendSmartHubCommand('${escHtml(d.entity_id)}','lock',false)">Lock</button>
+                       <button class="action-btn" onclick="sendSmartHubCommand('${escHtml(d.entity_id)}','unlock',true)">Unlock</button>`
+                    : d.domain === 'scene'
+                    ? `<button class="action-btn action-btn-primary" onclick="sendSmartHubCommand('${escHtml(d.entity_id)}','turn_on',false)">Activate</button>`
+                    : `<button class="action-btn" onclick="sendSmartHubCommand('${escHtml(d.entity_id)}','turn_on',false)">On</button>
+                       <button class="action-btn" onclick="sendSmartHubCommand('${escHtml(d.entity_id)}','turn_off',false)">Off</button>`
+                  }
+                </div>
+              </div>
+            `).join('');
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function saveSmartHubConfig() {
+      const msg = document.getElementById('sh-msg');
+      const res = await fetch('/api/v1/smarthub/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('sh-enabled').checked,
+          base_url: document.getElementById('sh-base-url').value.trim(),
+          access_token: document.getElementById('sh-token').value.trim() || null,
+          verify_tls: true
+        })
+      });
+      document.getElementById('sh-token').value = '';
+      msg.innerText = res.ok ? 'SmartHub configuration saved.' : 'Failed to save SmartHub configuration.';
+      fetchSmartHub();
+    }
+
+    async function testSmartHub() {
+      const msg = document.getElementById('sh-msg');
+      const res = await fetch('/api/v1/smarthub/test', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      msg.innerText = res.ok ? `Connected to Home Assistant ${data.ha_version || ''}` : (data.message || 'Connection test failed');
+    }
+
+    async function syncSmartHub() {
+      const msg = document.getElementById('sh-msg');
+      const res = await fetch('/api/v1/smarthub/sync', { method: 'POST' });
+      msg.innerText = res.ok ? 'SmartHub inventory synced.' : 'SmartHub sync failed.';
+      fetchSmartHub();
+    }
+
+    async function sendSmartHubCommand(entityId, action, isSensitive) {
+      let confirmSensitive = false;
+      if (isSensitive) {
+        if (!confirm(`Confirm security-sensitive action '${action}' on ${entityId}?`)) return;
+        confirmSensitive = true;
+      }
+      const res = await fetch(`/api/v1/smarthub/devices/${encodeURIComponent(entityId)}/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, parameters: {}, confirm_sensitive: confirmSensitive })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || 'Command failed');
+      }
+      fetchSmartHub();
+    }
+
+    async function fetchJarvis() {
+      try {
+        const res = await fetch('/api/v1/jarvis/status');
+        if (!res.ok) return;
+        const data = await res.json();
+        const st = data.status;
+        document.getElementById('jarvis-enabled-chk').checked = !!st.enabled;
+        document.getElementById('jarvis-autonomy-select').value = st.autonomy_mode;
+        const badge = document.getElementById('jarvis-runtime-badge');
+        badge.innerText = st.runtime.backend_state;
+        badge.className = 'badge-status ' + (st.enabled ? 'badge-active' : 'badge-muted');
+        document.getElementById('jarvis-hw-info').innerText =
+          `Host: ${st.hardware.os}/${st.hardware.arch} (${st.hardware.total_ram_gb} GB RAM, recommended tier: ${st.hardware.recommended_tier})`;
+        document.getElementById('jarvis-baseline-info').innerText =
+          `Baseline confidence: ${(st.baseline_confidence * 100).toFixed(0)}% (${st.learning_phase ? 'Learning phase' : 'Active'}) • Open events: ${st.open_events_count}`;
+
+        const mRes = await fetch('/api/v1/jarvis/models');
+        if (mRes.ok) {
+          const mData = await mRes.json();
+          document.getElementById('jarvis-models-list').innerHTML = (mData.models || []).map(m => `
+            <div class="stat-tile" style="padding:10px;">
+              <div style="display:flex; justify-content:space-between;">
+                <strong>${escHtml(m.name)}</strong>
+                <span class="badge-status ${m.verified ? 'badge-active' : 'badge-muted'}">${m.verified ? 'Verified' : m.tier}</span>
+              </div>
+              <div style="color:var(--text-muted); margin-top:4px;">${escHtml(m.filename)} • min ${m.min_ram_gb} GB RAM • ${escHtml(m.license)}</div>
+            </div>
+          `).join('');
+        }
+
+        const rRes = await fetch('/api/v1/jarvis/remediations');
+        if (rRes.ok) {
+          const rData = await rRes.json();
+          const rems = rData.remediations || [];
+          document.getElementById('jarvis-remediations-list').innerHTML = rems.length === 0
+            ? '<div style="color:var(--text-muted);">No remediations recorded yet.</div>'
+            : rems.slice(0, 8).map(r => `
+              <div class="stat-tile" style="padding:10px;">
+                <div style="display:flex; justify-content:space-between;">
+                  <strong>${escHtml(r.action_type)}</strong>
+                  <span class="badge-status badge-muted">${escHtml(r.status)}</span>
+                </div>
+                <div style="color:var(--text-muted); margin:4px 0;">${escHtml(r.explanation)}</div>
+                ${r.status === 'pending_approval' ? `<div style="display:flex; gap:6px;"><button class="action-btn action-btn-primary" onclick="approveRemediation('${escHtml(r.id)}')">Approve</button><button class="action-btn" onclick="rejectRemediation('${escHtml(r.id)}')">Reject</button></div>` : ''}
+              </div>
+            `).join('');
+        }
+      } catch (_) {}
+    }
+
+    async function saveJarvisConfig() {
+      await fetch('/api/v1/jarvis/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('jarvis-enabled-chk').checked,
+          autonomy_mode: document.getElementById('jarvis-autonomy-select').value
+        })
+      });
+      fetchJarvis();
+    }
+
+    async function resetJarvisBaselines() {
+      await fetch('/api/v1/jarvis/baselines/reset', { method: 'POST' });
+      fetchJarvis();
+    }
+
+    async function sendJarvisChat() {
+      const input = document.getElementById('jarvis-chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      const log = document.getElementById('jarvis-chat-log');
+      log.innerHTML += `<div><strong>You:</strong> ${escHtml(msg)}</div>`;
+      const res = await fetch('/api/v1/jarvis/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, conversation_id: jarvisConversationId })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        jarvisConversationId = data.conversation_id;
+        log.innerHTML += `<div style="background:rgba(255,140,0,0.08); border-left:2px solid var(--accent); padding:6px 10px; border-radius:4px;"><strong>Jarvis (${escHtml(data.backend_used)}):</strong><pre style="white-space:pre-wrap; font-family:inherit; margin-top:4px;">${escHtml(data.reply)}</pre></div>`;
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+
+    async function approveRemediation(id) {
+      await fetch(`/api/v1/jarvis/remediations/${encodeURIComponent(id)}/approve`, { method: 'POST' });
+      fetchJarvis();
+    }
+
+    async function rejectRemediation(id) {
+      await fetch(`/api/v1/jarvis/remediations/${encodeURIComponent(id)}/reject`, { method: 'POST' });
+      fetchJarvis();
     }
 
     checkSetupAndSession();

@@ -1,5 +1,8 @@
+pub mod jarvis_store;
 pub mod migrations;
 pub mod models;
+pub mod smarthub_store;
+pub mod updates_store;
 
 pub use models::*;
 
@@ -2790,5 +2793,39 @@ mod tests {
             .get_trusted_device("dev1")
             .expect("legacy device record");
         assert!(dev.revoked);
+    }
+
+    #[test]
+    fn test_rc1_v4_to_v5_upgrade_and_stores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_file = dir.path().join("rc1_v4.db");
+        {
+            let conn = Connection::open(&db_file).expect("open v4");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+                 INSERT INTO schema_migrations (version, name, applied_at) VALUES (4, 'v4_aurasync_and_backups', 1700000000);
+                 CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin', default_profile_id TEXT NOT NULL DEFAULT 'p_admin', created_at INTEGER NOT NULL);
+                 INSERT INTO users (username, password_hash, role, default_profile_id, created_at) VALUES ('owner', 'argon2hash', 'admin', 'p_admin', 1700000000);
+                 CREATE TABLE server_config (id INTEGER PRIMARY KEY CHECK (id = 1), server_id TEXT NOT NULL DEFAULT 'core-1', setup_completed INTEGER NOT NULL DEFAULT 1, server_name TEXT NOT NULL DEFAULT 'Aura Home', jarvis_enabled INTEGER NOT NULL DEFAULT 0, musicbrainz_enabled INTEGER NOT NULL DEFAULT 1, tmdb_enabled INTEGER NOT NULL DEFAULT 0, tailscale_enabled INTEGER NOT NULL DEFAULT 0, tailscale_api_key TEXT, tmdb_api_key TEXT, music_dir TEXT, video_dir TEXT, backup_retention_count INTEGER NOT NULL DEFAULT 10);
+                 INSERT INTO server_config (id, server_id, setup_completed, server_name) VALUES (1, 'core-rc1', 1, 'My RC1 Core');",
+            )
+            .expect("seed v4");
+        }
+
+        let db = Database::open(&db_file).expect("upgrade v4 -> v5");
+        assert_eq!(db.schema_version().expect("version"), 5);
+        assert!(db_file.with_extension("pre-migration-v4.bak").exists());
+        assert!(db.has_users().expect("user preserved"));
+        let cfg = db.get_server_config().expect("server_config");
+        assert_eq!(cfg.server_id, "core-rc1");
+        assert_eq!(cfg.server_name, "My RC1 Core");
+
+        let j_cfg = db.get_jarvis_config().expect("jarvis_config");
+        assert!(!j_cfg.enabled);
+        assert_eq!(j_cfg.autonomy_mode, "monitor");
+
+        let sh_cfg = db.get_smarthub_config().expect("smarthub_config");
+        assert!(!sh_cfg.enabled);
+        assert_eq!(sh_cfg.connection_state, "not_configured");
     }
 }

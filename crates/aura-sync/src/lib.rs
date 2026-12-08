@@ -1,6 +1,7 @@
 use aura_db::{
     generate_random_hex, Database, DbError, FavoriteRecord, PlaylistItemRecord, PlaylistRecord,
-    Principal, ProfileRecord, SyncRevisionRecord, WatchProgressRecord, WatchlistRecord,
+    Principal, ProfileRecord, SmartHubProfilePrefsRecord, SyncRevisionRecord, WatchProgressRecord,
+    WatchlistRecord,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -229,6 +230,23 @@ impl SyncEngine {
             modules.insert("sync_state".to_string(), state_val);
         }
 
+        // Embed profile-isolated SmartHub UI preferences (never Home Assistant URLs or tokens)
+        if let Ok(sh_prefs) = self.db.get_smarthub_profile_prefs(&pid) {
+            modules.insert(
+                "smarthub_preferences".to_string(),
+                serde_json::json!({
+                    "profileId": sh_prefs.profile_id,
+                    "favoriteEntities": serde_json::from_str::<serde_json::Value>(&sh_prefs.favorite_entities_json).unwrap_or_else(|_| serde_json::json!([])),
+                    "pinnedScenes": serde_json::from_str::<serde_json::Value>(&sh_prefs.pinned_scenes_json).unwrap_or_else(|_| serde_json::json!([])),
+                    "roomOrder": serde_json::from_str::<serde_json::Value>(&sh_prefs.room_order_json).unwrap_or_else(|_| serde_json::json!([])),
+                    "hiddenEntities": serde_json::from_str::<serde_json::Value>(&sh_prefs.hidden_entities_json).unwrap_or_else(|_| serde_json::json!([])),
+                    "dashboardCards": serde_json::from_str::<serde_json::Value>(&sh_prefs.dashboard_cards_json).unwrap_or_else(|_| serde_json::json!([])),
+                    "revision": sh_prefs.revision,
+                    "updatedAt": sh_prefs.updated_at,
+                }),
+            );
+        }
+
         // Filter profiles to authorized profile(s) so non-admin callers never see other profiles' data
         let all_profiles = self.db.list_profiles()?;
         let visible_profiles: Vec<AuraProfileWire> = all_profiles
@@ -298,7 +316,46 @@ impl SyncEngine {
                 BTreeMap::new()
             };
 
-        for (mod_key, mod_val) in incoming.modules {
+        for (mod_key, mut mod_val) in incoming.modules {
+            if mod_key == "smarthub_preferences" {
+                if let Some(obj) = mod_val.as_object_mut() {
+                    obj.remove("access_token");
+                    obj.remove("encrypted_token");
+                    obj.remove("base_url");
+                    let favs = obj
+                        .get("favoriteEntities")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let scenes = obj
+                        .get("pinnedScenes")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let rooms = obj
+                        .get("roomOrder")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let hidden = obj
+                        .get("hiddenEntities")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let cards = obj
+                        .get("dashboardCards")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let _ = self
+                        .db
+                        .upsert_smarthub_profile_prefs(&SmartHubProfilePrefsRecord {
+                            profile_id: pid.clone(),
+                            favorite_entities_json: favs,
+                            pinned_scenes_json: scenes,
+                            room_order_json: rooms,
+                            hidden_entities_json: hidden,
+                            dashboard_cards_json: cards,
+                            revision: 1,
+                            updated_at: now_ms() / 1000,
+                        });
+                }
+            }
             merged_modules.insert(mod_key, mod_val);
         }
 
@@ -882,5 +939,62 @@ mod tests {
 
         assert!(merged.modules.contains_key("amp"));
         assert!(merged.modules.contains_key("box"));
+    }
+
+    #[test]
+    fn test_smarthub_preferences_sync_excludes_credentials() {
+        let db = Database::memory().expect("db");
+        let sync = SyncEngine::new(db.clone());
+        let mut sh_cfg = db.get_smarthub_config().expect("sh cfg");
+        sh_cfg.enabled = true;
+        sh_cfg.base_url = "http://192.168.1.50:8123".to_string();
+        sh_cfg.encrypted_token = Some(vec![1, 2, 3, 4]);
+        db.update_smarthub_config(&sh_cfg).expect("save sh cfg");
+
+        let alice = Principal {
+            subject_id: "u:2".into(),
+            user_id: Some(2),
+            device_id: None,
+            username: "alice".into(),
+            role: Role::User,
+            profile_id: "p_alice".into(),
+        };
+
+        let mut mods = BTreeMap::new();
+        mods.insert(
+            "smarthub_preferences".to_string(),
+            serde_json::json!({
+                "favoriteEntities": ["light.living_room"],
+                "pinnedScenes": ["scene.movie_night"],
+                "access_token": "MUST_BE_STRIPPED",
+                "base_url": "MUST_BE_STRIPPED"
+            }),
+        );
+        let (pushed, _) = sync
+            .push_snapshot(
+                &alice,
+                AuraSnapshot {
+                    schema_version: 1,
+                    snapshot_id: "s3".into(),
+                    created_at: 3000,
+                    source_app: "auraamp".into(),
+                    source_device_id: "phone".into(),
+                    core: CoreBundle {
+                        active_profile_id: "p_alice".into(),
+                        profiles: vec![],
+                        global_preferences: GlobalPreferencesWire::default(),
+                    },
+                    modules: mods,
+                },
+            )
+            .expect("push");
+
+        let serialized = serde_json::to_string(&pushed).expect("json");
+        assert!(!serialized.contains("MUST_BE_STRIPPED"));
+        assert!(!serialized.contains("192.168.1.50"));
+
+        let snap = sync.get_snapshot(&alice, Some("p_alice")).expect("get");
+        let sh_mod = snap.modules.get("smarthub_preferences").expect("sh mod");
+        assert_eq!(sh_mod["favoriteEntities"][0], "light.living_room");
     }
 }
