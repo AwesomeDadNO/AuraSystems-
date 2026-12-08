@@ -1,0 +1,14 @@
+[package]
+name = "aura-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aura-connect = { path = "../aura-connect" }
+aura-db = { path = "../aura-db" }
+aura-media = { path = "../aura-media" }
+aura-web = { path = "../aura-web" }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+tokio = { version = "1.40", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,0 +1,19 @@
+[package]
+name = "aura-media"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aura-db = { path = "../aura-db" }
+hex = "0.4"
+lofty = "0.22"
+notify = "7.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+url = "2.5"
+walkdir = "2.5"
+
+[dev-dependencies]
+tempfile = "3.12"
