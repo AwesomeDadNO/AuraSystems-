@@ -1,0 +1,16 @@
+{
+  "name": "aura-matter",
+  "private": true,
+  "version": "1.0.0",
+  "description": "AuraCore's Matter controller helper (matter.js). Started and supervised by AuraCore; listens on 127.0.0.1 only.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@matter/main": "0.18.1",
+    "@project-chip/matter.js": "0.18.1",
+    "@matter/types": "0.18.1"
+  }
+}

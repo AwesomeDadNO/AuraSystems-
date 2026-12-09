@@ -1,7 +1,7 @@
 # Aura Protocol Contracts (Canonical Wire Reference)
 
-**Status:** RC2 Locked Reference  
-**Rule:** Do not duplicate canonical protocol definitions elsewhere. All crates and clients must conform to these contracts.
+**Status:** RC2 Frozen V1 Reference (Golden fixtures: `docs/fixtures/auraamp_v1/`)  
+**Rule:** Do not duplicate canonical protocol definitions elsewhere. All crates and clients must conform to these contracts. Any changes require cross-repo coordination before client modification.
 
 ---
 

@@ -1,19 +1,23 @@
 pub mod ha_client;
+pub mod matter_controller;
 pub mod models;
 pub mod normalizer;
 pub mod security;
 
 pub use ha_client::*;
+pub use matter_controller::*;
 pub use models::*;
 pub use normalizer::*;
 pub use security::*;
 
 use aura_connect::{EventBus, EventKind};
 use aura_db::{
-    Database, Principal, SmartHubEntityRecord, SmartHubProfilePrefsRecord, SmartHubRoomRecord,
+    Database, MatterDiscoveredPeerRecord, MatterNodeRecord, Principal, SmartHubEntityRecord,
+    SmartHubProfilePrefsRecord, SmartHubRoomRecord,
 };
 use aura_guard::LocalSecretVault;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use zeroize::Zeroize;
@@ -25,15 +29,18 @@ pub struct SmartHubService {
     pub db: Database,
     pub vault: LocalSecretVault,
     pub events: EventBus,
+    pub matter: DirectMatterSupervisor,
     ws_shutdown: Arc<Mutex<Option<watch::Sender<bool>>>>,
 }
 
 impl SmartHubService {
-    pub fn new(db: Database, vault: LocalSecretVault, events: EventBus) -> Self {
+    pub fn new(db: Database, vault: LocalSecretVault, events: EventBus, data_dir: &Path) -> Self {
+        let matter = DirectMatterSupervisor::new(db.clone(), events.clone(), data_dir);
         Self {
             db,
             vault,
             events,
+            matter,
             ws_shutdown: Arc::new(Mutex::new(None)),
         }
     }
@@ -46,7 +53,8 @@ impl SmartHubService {
         let unavailable_count = entities.iter().filter(|e| !e.available).count();
 
         Ok(SmartHubStatusView {
-            enabled: cfg.enabled,
+            enabled: cfg.enabled || cfg.ha_enabled || cfg.direct_matter_enabled,
+            ha_enabled: cfg.ha_enabled,
             provider: cfg.provider,
             base_url: cfg.base_url,
             has_token: cfg.encrypted_token.is_some(),
@@ -61,15 +69,20 @@ impl SmartHubService {
             last_sync_at: cfg.last_sync_at,
             last_error: cfg.last_error,
             matter: MatterSupportStatus {
+                direct_matter_enabled: cfg.direct_matter_enabled,
+                direct_matter_state: cfg.direct_matter_state,
+                direct_matter_runtime_available: self.matter.runtime_available(),
+                direct_matter_fabric_label: cfg.direct_matter_fabric_label,
+                direct_matter_nodes_count: cfg.direct_matter_nodes_count,
+                direct_matter_last_error: cfg.direct_matter_last_error,
                 matter_via_home_assistant: if cfg.matter_via_ha_detected {
                     "active_via_home_assistant".to_string()
                 } else {
-                    "supported_when_enabled_in_home_assistant".to_string()
+                    "optional_via_home_assistant".to_string()
                 },
                 matter_via_ha_detected: cfg.matter_via_ha_detected,
                 matter_entity_count: cfg.matter_entity_count,
-                direct_matter_controller: "not_implemented_in_v1".to_string(),
-                thread_border_router_commissioning: "delegated_to_home_assistant".to_string(),
+                thread_border_router_commissioning: "mdns_meshcop_discovery".to_string(),
             },
         })
     }
@@ -85,7 +98,8 @@ impl SmartHubService {
         if enabled || !base_url.trim().is_empty() {
             validate_ha_base_url(base_url)?;
         }
-        cfg.enabled = enabled;
+        cfg.ha_enabled = enabled;
+        cfg.enabled = cfg.ha_enabled || cfg.direct_matter_enabled;
         cfg.base_url = base_url.trim().trim_end_matches('/').to_string();
         cfg.verify_tls = verify_tls;
         if let Some(tok) = access_token {
@@ -106,6 +120,38 @@ impl SmartHubService {
         cfg.last_error = None;
         self.db.update_smarthub_config(&cfg)?;
         self.status()
+    }
+
+    pub fn configure_direct_matter(
+        &self,
+        enabled: bool,
+        fabric_label: Option<&str>,
+    ) -> Result<SmartHubStatusView, SmartHubError> {
+        let mut cfg = self.db.get_smarthub_config()?;
+        cfg.direct_matter_enabled = enabled;
+        cfg.enabled = cfg.ha_enabled || cfg.direct_matter_enabled;
+        if let Some(lbl) = fabric_label.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.direct_matter_fabric_label = lbl.chars().take(32).collect();
+        }
+        if !enabled {
+            cfg.direct_matter_state = "disabled".to_string();
+            self.matter.stop();
+        }
+        self.db.update_smarthub_config(&cfg)?;
+        if enabled {
+            self.matter.start();
+        }
+        self.status()
+    }
+
+    pub fn list_matter_nodes(&self) -> Result<Vec<MatterNodeRecord>, SmartHubError> {
+        Ok(self.db.list_matter_nodes()?)
+    }
+
+    pub fn list_matter_discovered_peers(
+        &self,
+    ) -> Result<Vec<MatterDiscoveredPeerRecord>, SmartHubError> {
+        Ok(self.db.list_matter_discovered_peers()?)
     }
 
     fn decrypt_token(&self, encrypted: &[u8]) -> Result<String, SmartHubError> {
@@ -164,7 +210,10 @@ impl SmartHubService {
         let Ok(cfg) = self.db.get_smarthub_config() else {
             return;
         };
-        if !cfg.enabled || cfg.base_url.is_empty() {
+        if cfg.direct_matter_enabled {
+            self.matter.start();
+        }
+        if !cfg.ha_enabled || cfg.base_url.is_empty() {
             return;
         }
         let Some(enc) = cfg.encrypted_token else {
@@ -225,17 +274,58 @@ impl SmartHubService {
         entity_id: &str,
         req: SmartHubCommandRequest,
     ) -> Result<SmartHubCommandResult, SmartHubError> {
-        let cfg = self.db.get_smarthub_config()?;
-        if !cfg.enabled || cfg.base_url.trim().is_empty() {
-            return Err(SmartHubError::NotConfigured);
-        }
-        let enc = cfg.encrypted_token.ok_or(SmartHubError::NotConfigured)?;
         let entity = self
             .db
             .get_smarthub_entity(entity_id)?
             .ok_or_else(|| SmartHubError::EntityNotFound(entity_id.to_string()))?;
 
         let (domain, service) = authorize_and_resolve_service(&self.db, principal, &entity, &req)?;
+
+        if entity.protocol_source == "direct_matter" {
+            let attrs: serde_json::Value =
+                serde_json::from_str(&entity.attributes_json).unwrap_or_default();
+            let matter_ep_id = attrs["matter_ep_id"]
+                .as_str()
+                .ok_or_else(|| SmartHubError::EntityNotFound(entity_id.to_string()))?;
+            let updated = self
+                .matter
+                .send_command(matter_ep_id, &req.action, &req.parameters)
+                .await?;
+            let new_state = updated
+                .into_iter()
+                .find(|e| e.entity_id == entity_id)
+                .map(|e| e.state);
+            self.events.publish(
+                EventKind::SmartHubStateChanged,
+                principal.device_id.clone(),
+                None,
+                Some(principal.profile_id.clone()),
+                None,
+                serde_json::json!({
+                    "entity_id": entity_id,
+                    "protocol_source": "direct_matter",
+                    "service": format!("{}.{}", domain, service),
+                    "state": new_state,
+                }),
+            );
+            return Ok(SmartHubCommandResult {
+                entity_id: entity_id.to_string(),
+                domain: domain.to_string(),
+                service: service.to_string(),
+                executed: true,
+                new_state,
+                message: format!(
+                    "Executed Direct Matter {}.{} on {}",
+                    domain, service, entity_id
+                ),
+            });
+        }
+
+        let cfg = self.db.get_smarthub_config()?;
+        if !cfg.ha_enabled || cfg.base_url.trim().is_empty() {
+            return Err(SmartHubError::NotConfigured);
+        }
+        let enc = cfg.encrypted_token.ok_or(SmartHubError::NotConfigured)?;
 
         let mut token = self.decrypt_token(&enc)?;
         let changed = ha_rest_call_service(
@@ -407,10 +497,11 @@ mod tests {
             }
         });
 
+        let tmp = tempfile::tempdir().expect("tempdir");
         let db = Database::memory().expect("db");
         let vault = LocalSecretVault::ephemeral_for_tests();
         let events = EventBus::new(64);
-        let svc = SmartHubService::new(db.clone(), vault, events.clone());
+        let svc = SmartHubService::new(db.clone(), vault, events.clone(), tmp.path());
 
         let base_url = format!("http://127.0.0.1:{}", port);
         svc.configure(true, &base_url, Some("ha-secret-token"), false)
@@ -533,5 +624,30 @@ mod tests {
         let _ = tx.send(true);
         let _ = handle.await;
         assert!(events.latest_sequence() >= 2);
+    }
+
+    #[test]
+    fn test_matter_setup_code_and_thread_mdns_parser() {
+        assert_eq!(
+            parse_matter_setup_code("34970112332").unwrap().format,
+            "manual_11"
+        );
+        assert_eq!(
+            parse_matter_setup_code("MT:Y.K9042C00KA0648G00")
+                .unwrap()
+                .format,
+            "qr"
+        );
+        assert!(parse_matter_setup_code("1234").is_err());
+
+        let sample_zone = r#"
+_meshcop._udp                                   PTR     Google\032TV\032Streamer._meshcop._udp
+Google\032TV\032Streamer._meshcop._udp SRV     0 0 49154 Android_0SJMU1BO.local.
+Google\032TV\032Streamer._meshcop._udp TXT     "mn=Google TV Streamer" "nn=MyHome16" "tv=1.4.0"
+"#;
+        let peers = parse_dns_sd_zone_output("_meshcop._udp", sample_zone, 1700000000);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].thread_network_name.as_deref(), Some("MyHome16"));
+        assert_eq!(peers[0].thread_version.as_deref(), Some("1.4.0"));
     }
 }

@@ -1,0 +1,13 @@
+{
+  "server_id": "core-8f2a1c90",
+  "server_name": "AuraServer Living Room",
+  "type": "CORE",
+  "api": 1,
+  "version": "0.1.0",
+  "local_only": true,
+  "zero_telemetry": true,
+  "tls": {
+    "port": 8443,
+    "pin": "MZRHYASmG8rPkCQOA/84ApYqUaZf6rFhLWdO+S3lOgM="
+  }
+}

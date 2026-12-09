@@ -1,0 +1,14 @@
+{
+  "smarthub_command": {
+    "action": "turn_on",
+    "parameters": {
+      "brightness": 80
+    },
+    "confirm_sensitive": false
+  },
+  "jarvis_chat_stream": {
+    "message": "Is everything secure right now?",
+    "conversation_id": null,
+    "request_id": "jreq_client_01"
+  }
+}

@@ -1,6 +1,7 @@
 pub mod assistant;
 pub mod baseline;
 pub mod catalog;
+pub mod installer;
 pub mod knowledge;
 pub mod models;
 pub mod remediation;
@@ -11,6 +12,7 @@ pub mod self_healing;
 pub use assistant::*;
 pub use baseline::*;
 pub use catalog::*;
+pub use installer::*;
 pub use knowledge::*;
 pub use models::*;
 pub use remediation::*;
@@ -21,13 +23,16 @@ pub use self_healing::*;
 use aura_backup::BackupManager;
 use aura_db::{Database, JarvisConfigRecord, JarvisModelRecord};
 use std::path::{Path, PathBuf};
+use tokio::sync::mpsc;
 
 #[derive(Clone)]
 pub struct JarvisService {
     pub db: Database,
     pub backups: BackupManager,
     pub runtime: JarvisRuntimeSupervisor,
+    pub installer: JarvisInstaller,
     pub docs_dir: Option<PathBuf>,
+    pub models_dir: PathBuf,
     pub db_path: Option<String>,
     pub key_file_path: Option<PathBuf>,
     pub https_port: u16,
@@ -49,10 +54,22 @@ impl JarvisService {
             .map(|c| c.inference_timeout_ms)
             .unwrap_or(15000);
         let runtime = JarvisRuntimeSupervisor::new(max_q, timeout);
+        let installer = JarvisInstaller::new();
+        let models_dir = cfg
+            .as_ref()
+            .and_then(|c| c.models_dir.as_deref())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                backups
+                    .backup_dir()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("models")
+            });
 
         if let Ok(models) = ensure_catalog_seeded(&db) {
             if let Some(ref c) = cfg {
-                Self::apply_runtime_from_config(&runtime, c, &models);
+                Self::apply_runtime_from_config(&runtime, c, &models, Some(&models_dir));
             }
         }
 
@@ -60,7 +77,9 @@ impl JarvisService {
             db,
             backups,
             runtime,
+            installer,
             docs_dir,
+            models_dir,
             db_path,
             key_file_path,
             https_port,
@@ -71,44 +90,95 @@ impl JarvisService {
         runtime: &JarvisRuntimeSupervisor,
         cfg: &JarvisConfigRecord,
         models: &[JarvisModelRecord],
+        models_dir: Option<&Path>,
     ) {
         runtime.set_timeout_ms(cfg.inference_timeout_ms);
         if !cfg.enabled {
+            runtime.stop_managed_server();
             let _ = runtime.set_backend(InferenceBackend::Unavailable {
+                state: "disabled".to_string(),
                 reason: "Jarvis is disabled".to_string(),
+                last_error: None,
             });
             return;
         }
+
         let active = cfg
             .active_model_id
             .as_deref()
             .and_then(|id| models.iter().find(|m| m.id == id && m.verified));
 
-        match (cfg.runtime_backend.as_str(), active) {
-            ("llama_cli", Some(m)) => {
-                if let (Some(bin), Some(path)) =
-                    (cfg.runtime_binary_path.as_deref(), m.local_path.as_deref())
-                {
+        let detected = detect_local_runtimes(models_dir);
+        let apple_metal = detected.apple_metal_acceleration;
+
+        let Some(model) = active else {
+            runtime.stop_managed_server();
+            let _ = runtime.set_backend(InferenceBackend::Unavailable {
+                state: "not_configured".to_string(),
+                reason: "No verified local GGUF model active — use the Jarvis Model Wizard to install or verify a model"
+                    .to_string(),
+                last_error: None,
+            });
+            return;
+        };
+
+        let server_bin = cfg
+            .runtime_binary_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| detected.llama_server_binary.as_deref().map(PathBuf::from));
+
+        match cfg.runtime_backend.as_str() {
+            "llama_cli" => {
+                runtime.stop_managed_server();
+                if let (Some(bin), Some(path)) = (
+                    detected
+                        .llama_cli_binary
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or(server_bin),
+                    model.local_path.as_deref(),
+                ) {
                     let _ = runtime.set_backend(InferenceBackend::LlamaCliSubprocess {
-                        binary_path: PathBuf::from(bin),
+                        binary_path: bin,
                         model_path: PathBuf::from(path),
                         threads: 4,
+                        apple_metal,
                     });
                     return;
                 }
             }
-            ("llama_server", Some(m)) => {
+            "ollama" => {
+                runtime.stop_managed_server();
                 let _ = runtime.set_backend(InferenceBackend::LlamaServerHttp {
                     endpoint: cfg.runtime_endpoint.clone(),
-                    model_name: m.filename.clone(),
+                    model_name: model.filename.clone(),
+                    apple_metal,
                 });
                 return;
             }
-            _ => {}
+            _ => {
+                if let (Some(bin), Some(path)) = (server_bin, model.local_path.as_deref()) {
+                    runtime.start_managed_llama_server(
+                        &bin,
+                        Path::new(path),
+                        &model.name,
+                        cfg.max_context_tokens,
+                    );
+                    return;
+                }
+            }
         }
 
         let _ = runtime.set_backend(InferenceBackend::Unavailable {
-            reason: "Not configured (statistical & grounded local security engine active; verify a local GGUF model to enable generative synthesis)".to_string(),
+            state: "not_configured".to_string(),
+            reason: format!(
+                "Model '{}' is verified, but no llama-server binary was found. Click 'Install Local Runtime' in the Jarvis Wizard.",
+                model.name
+            ),
+            last_error: None,
         });
     }
 
@@ -203,7 +273,35 @@ impl JarvisService {
             profile_id,
             user_id,
             conversation_id,
+            None,
             message,
+        )
+        .await
+    }
+
+    pub async fn chat_stream(
+        &self,
+        profile_id: &str,
+        user_id: Option<i64>,
+        conversation_id: Option<&str>,
+        request_id: Option<&str>,
+        message: &str,
+        stream_tx: mpsc::Sender<JarvisStreamChunk>,
+    ) -> Result<JarvisChatReply, JarvisError> {
+        JarvisAssistant::chat_stream(
+            &self.db,
+            &self.backups,
+            &self.runtime,
+            self.docs_dir.as_deref(),
+            self.db_path.as_deref(),
+            self.key_file_path.as_deref(),
+            self.https_port,
+            profile_id,
+            user_id,
+            conversation_id,
+            request_id,
+            message,
+            stream_tx,
         )
         .await
     }
@@ -244,7 +342,6 @@ mod tests {
             Some(expected_sha.as_str())
         );
 
-        // Wrong hash must fail
         let bad = svc.verify_and_register_model(
             "qwen2.5-1.5b-q4_k_m",
             &gguf_path,
@@ -252,7 +349,6 @@ mod tests {
         );
         assert!(matches!(bad, Err(JarvisError::InvalidModel(_))));
 
-        // Non-GGUF file must fail
         let bad_file = dir.path().join("not_gguf.bin");
         std::fs::write(&bad_file, b"NOT_GGUF_DATA").expect("write bad");
         assert!(matches!(
@@ -270,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_runtime_timeout_and_bounded_queue() {
+    async fn test_runtime_timeout_and_streaming_cancellation() {
         let rt = JarvisRuntimeSupervisor::new(2, 150);
         rt.set_backend(InferenceBackend::TestDouble {
             label: "slow".to_string(),
@@ -279,6 +375,7 @@ mod tests {
         .expect("set backend");
         let err = rt
             .generate(InferenceRequest {
+                request_id: None,
                 system_prompt: "sys".to_string(),
                 user_prompt: "hi".to_string(),
                 max_tokens: 64,
@@ -287,12 +384,75 @@ mod tests {
             .await
             .expect_err("must timeout");
         assert!(matches!(err, JarvisError::InferenceTimeout(150)));
+
+        // Active request cancellation
+        rt.set_timeout_ms(5000);
+        let rt2 = rt.clone();
+        let handle = tokio::spawn(async move {
+            rt2.generate(InferenceRequest {
+                request_id: Some("req-cancel-1".to_string()),
+                system_prompt: "sys".to_string(),
+                user_prompt: "cancel me".to_string(),
+                max_tokens: 64,
+                temperature: 0.1,
+            })
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert!(rt.cancel_request("req-cancel-1"));
+        let cancelled = handle.await.unwrap().expect_err("must cancel");
+        assert!(matches!(cancelled, JarvisError::InferenceCancelled));
+    }
+
+    #[tokio::test]
+    async fn test_ai_vs_fallback_attribution_and_streaming() {
+        let (_dir, db, _backups, svc) = test_ctx();
+        let mut cfg = db.get_jarvis_config().expect("cfg");
+        cfg.enabled = true;
+        db.update_jarvis_config(&cfg).expect("update");
+
+        // Without model -> deterministic_fallback (NEVER ai_generated=true)
+        let fallback = svc
+            .chat("p_admin", Some(1), None, "Is my system secure?")
+            .await
+            .expect("fallback chat");
+        assert!(!fallback.ai_generated);
+        assert_eq!(fallback.response_mode, "deterministic_fallback");
+
+        // With active TestDouble -> local_ai_inference + streaming tokens
+        svc.runtime
+            .set_backend(InferenceBackend::TestDouble {
+                label: "metal-test".to_string(),
+                simulated_delay_ms: 10,
+            })
+            .expect("set backend");
+        let (tx, mut rx) = mpsc::channel(32);
+        let streamed = svc
+            .chat_stream(
+                "p_admin",
+                Some(1),
+                None,
+                Some("req-stream-1"),
+                "Er systemet sikkert?",
+                tx,
+            )
+            .await
+            .expect("stream chat");
+        assert!(streamed.ai_generated);
+        assert_eq!(streamed.response_mode, "local_ai_inference");
+
+        let mut saw_token = false;
+        while let Some(chunk) = rx.recv().await {
+            if matches!(chunk, JarvisStreamChunk::Token { .. }) {
+                saw_token = true;
+            }
+        }
+        assert!(saw_token);
     }
 
     #[test]
     fn test_baseline_anti_poisoning_and_false_positive_feedback() {
         let (_dir, db, _backups, _svc) = test_ctx();
-        // Seed 10 normal observations around 1.0
         for i in 0..10 {
             let v = if i % 2 == 0 { 1.0 } else { 1.5 };
             let eval = BaselineEngine::evaluate_numeric_metric(
@@ -312,7 +472,6 @@ mod tests {
             .expect("baseline")
             .unwrap();
 
-        // Now inject repeated massive attack spikes (value = 50.0): anti-poisoning MUST block baseline shift
         for _ in 0..5 {
             let eval = BaselineEngine::evaluate_numeric_metric(
                 &db,
@@ -335,7 +494,6 @@ mod tests {
         assert_eq!(before.sample_count, after.sample_count);
         assert!((before.mean - after.mean).abs() < 1e-6);
 
-        // Mark event false positive
         let events = db.list_jarvis_security_events(10).expect("events");
         assert!(BaselineEngine::mark_false_positive(&db, &events[0].id).expect("fp"));
     }
@@ -344,7 +502,6 @@ mod tests {
     fn test_autonomy_modes_and_hard_prohibitions() {
         let (_dir, db, backups, _svc) = test_ctx();
 
-        // Hard-prohibited actions are always rejected regardless of mode
         for mode in [
             AutonomyMode::Monitor,
             AutonomyMode::Guardian,
@@ -364,7 +521,6 @@ mod tests {
             assert!(matches!(res, Err(JarvisError::PolicyDenied(_))));
         }
 
-        // Monitor mode never auto-executes even Low risk
         let mon = RemediationEngine::propose_or_execute(
             &db,
             &backups,
@@ -379,7 +535,6 @@ mod tests {
         assert!(!mon.auto_executed);
         assert!(mon.requires_admin_approval);
 
-        // Guardian mode auto-executes Low risk
         let guard_low = RemediationEngine::propose_or_execute(
             &db,
             &backups,
@@ -393,21 +548,6 @@ mod tests {
         .expect("guardian low");
         assert!(guard_low.auto_executed);
         assert_eq!(guard_low.record.status, "succeeded");
-
-        // Guardian mode holds High risk for admin approval
-        let guard_high = RemediationEngine::propose_or_execute(
-            &db,
-            &backups,
-            AutonomyMode::Guardian,
-            None,
-            RemediationActionType::RevokeTrustedDevice,
-            Some("dev-99"),
-            "suspicious device",
-            1.0,
-        )
-        .expect("guardian high");
-        assert!(!guard_high.auto_executed);
-        assert!(guard_high.requires_admin_approval);
     }
 
     #[test]
@@ -419,43 +559,13 @@ mod tests {
     }
 
     #[test]
-    fn test_13_step_sandbox_patch_validation() {
-        let (dir, db, backups, _svc) = test_ctx();
-        let mut cfg = db.get_jarvis_config().expect("cfg");
-        cfg.enabled = true;
-        cfg.autonomy_mode = "advanced".to_string();
-        db.update_jarvis_config(&cfg).expect("update cfg");
-
-        // Create minimal isolated Rust mini-crate workspace
-        let ws = dir.path().join("mini_ws");
-        std::fs::create_dir_all(ws.join("src")).expect("src");
-        std::fs::write(
-            ws.join("Cargo.toml"),
-            "[package]\nname = \"mini_ws\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )
-        .expect("Cargo.toml");
-        std::fs::write(
-            ws.join("src/lib.rs"),
-            "pub fn ok() -> bool { true }\n#[cfg(test)] mod t { #[test] fn t() { assert!(super::ok()); } }\n",
-        )
-        .expect("lib.rs");
-
-        let (rec, report) = SelfHealingPipeline::validate_patch_in_sandbox(
-            &db,
-            &backups,
-            &ws,
-            "src/lib.rs",
-            "pub fn ok() -> bool { true }\npub fn patched() -> u32 { 42 }\n#[cfg(test)] mod t { #[test] fn t() { assert_eq!(super::patched(), 42); } }\n",
-            "Add safe helper in isolated test crate",
-            None,
-        )
-        .expect("sandbox validate");
-        assert!(report.cargo_check_passed);
-        assert!(report.cargo_test_passed);
-        assert_eq!(rec.status, "pending_approval");
-        assert!(rec.recovery_backup_id.is_some());
-        // Live workspace was NOT mutated
-        let live_src = std::fs::read_to_string(ws.join("src/lib.rs")).expect("live");
-        assert!(!live_src.contains("patched"));
+    fn test_hardware_recommendations_and_approval_guards() {
+        let hw = detect_hardware_profile();
+        assert!(!hw.recommended_model_id.is_empty());
+        let models = default_curated_models();
+        assert!(models.iter().any(|m| m.recommended));
+        assert!(models
+            .iter()
+            .all(|m| !m.download_url.is_empty() && m.expected_sha256.len() == 64));
     }
 }

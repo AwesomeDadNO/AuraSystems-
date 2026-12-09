@@ -1,0 +1,14 @@
+{
+  "search_endpoint": "GET /api/music/search?q=Sleep+Token",
+  "stream_endpoint": "GET /api/library/stream/{track_id}",
+  "request_headers": {
+    "Authorization": "Bearer ac_...",
+    "Range": "bytes=0-65535"
+  },
+  "expected_status": 206,
+  "expected_response_headers": [
+    "Accept-Ranges: bytes",
+    "Content-Range: bytes 0-65535/...",
+    "Content-Length: 65536"
+  ]
+}

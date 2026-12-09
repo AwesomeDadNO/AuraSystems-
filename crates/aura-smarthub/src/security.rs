@@ -40,6 +40,7 @@ pub fn authorize_and_resolve_service(
         ("light", "turn_on") => ("light", "turn_on", false),
         ("light", "turn_off") => ("light", "turn_off", false),
         ("light", "toggle") => ("light", "toggle", false),
+        ("light", "set_brightness") => ("light", "set_brightness", false),
         ("switch", "turn_on") => ("switch", "turn_on", false),
         ("switch", "turn_off") => ("switch", "turn_off", false),
         ("switch", "toggle") => ("switch", "toggle", false),

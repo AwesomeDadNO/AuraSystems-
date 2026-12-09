@@ -125,7 +125,7 @@ impl AppState {
             vault.key_file_path().map(|p| p.to_path_buf()),
             https_port,
         );
-        let smarthub = SmartHubService::new(db.clone(), vault.clone(), events.clone());
+        let smarthub = SmartHubService::new(db.clone(), vault.clone(), events.clone(), &data_dir);
 
         Ok(Self {
             db,
@@ -349,13 +349,29 @@ pub fn create_router(state: AppState) -> Router {
             "/settings",
             get(settings::get_settings).post(settings::update_settings),
         )
-        // Jarvis Local Security Intelligence
+        // Jarvis Local Security Intelligence & Model Wizard
         .route("/v1/jarvis/status", get(jarvis::get_jarvis_status))
+        .route(
+            "/v1/jarvis/wizard/status",
+            get(jarvis::get_jarvis_wizard_status),
+        )
+        .route(
+            "/v1/jarvis/runtime/install",
+            post(jarvis::install_jarvis_runtime_handler),
+        )
         .route(
             "/v1/jarvis/config",
             get(jarvis::get_jarvis_status).post(jarvis::update_jarvis_config),
         )
         .route("/v1/jarvis/models", get(jarvis::list_jarvis_models))
+        .route(
+            "/v1/jarvis/models/:id/download",
+            post(jarvis::download_jarvis_model_handler),
+        )
+        .route(
+            "/v1/jarvis/models/download/cancel",
+            post(jarvis::cancel_jarvis_download_handler),
+        )
         .route(
             "/v1/jarvis/models/verify",
             post(jarvis::verify_jarvis_model_handler),
@@ -371,6 +387,14 @@ pub fn create_router(state: AppState) -> Router {
             post(jarvis::reset_jarvis_baselines),
         )
         .route("/v1/jarvis/chat", post(jarvis::jarvis_chat_handler))
+        .route(
+            "/v1/jarvis/chat/stream",
+            post(jarvis::jarvis_chat_stream_handler),
+        )
+        .route(
+            "/v1/jarvis/chat/cancel",
+            post(jarvis::cancel_jarvis_chat_handler),
+        )
         .route(
             "/v1/jarvis/conversations",
             get(jarvis::list_jarvis_conversations),
@@ -400,7 +424,7 @@ pub fn create_router(state: AppState) -> Router {
             get(jarvis::list_jarvis_notifications),
         )
         .route("/v1/jarvis/audit", get(jarvis::list_jarvis_audit))
-        // SmartHub (Home Assistant & Matter-via-HA)
+        // SmartHub (Direct Matter Controller + Optional Home Assistant)
         .route("/v1/smarthub/status", get(smarthub::get_smarthub_status))
         .route(
             "/v1/smarthub/config",
@@ -424,6 +448,30 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/v1/smarthub/preferences",
             get(smarthub::get_smarthub_preferences).put(smarthub::update_smarthub_preferences),
+        )
+        .route(
+            "/v1/smarthub/matter/status",
+            get(smarthub::get_matter_status),
+        )
+        .route(
+            "/v1/smarthub/matter/config",
+            post(smarthub::configure_matter),
+        )
+        .route(
+            "/v1/smarthub/matter/discover",
+            post(smarthub::discover_matter),
+        )
+        .route(
+            "/v1/smarthub/matter/commission",
+            post(smarthub::commission_matter),
+        )
+        .route(
+            "/v1/smarthub/matter/nodes/:node_id/multi-admin",
+            post(smarthub::open_matter_multi_admin),
+        )
+        .route(
+            "/v1/smarthub/matter/nodes/:node_id",
+            axum::routing::delete(smarthub::remove_matter_node),
         )
         // Signed Updates & Recovery
         .route("/v1/updates/status", get(updates::get_updates_status))

@@ -27,16 +27,22 @@ pub enum SmartHubError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatterSupportStatus {
+    pub direct_matter_enabled: bool,
+    pub direct_matter_state: String,
+    pub direct_matter_runtime_available: bool,
+    pub direct_matter_fabric_label: String,
+    pub direct_matter_nodes_count: usize,
+    pub direct_matter_last_error: Option<String>,
     pub matter_via_home_assistant: String,
     pub matter_via_ha_detected: bool,
     pub matter_entity_count: usize,
-    pub direct_matter_controller: String,
     pub thread_border_router_commissioning: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartHubStatusView {
     pub enabled: bool,
+    pub ha_enabled: bool,
     pub provider: String,
     pub base_url: String,
     pub has_token: bool,

@@ -89,8 +89,8 @@ impl Database {
             "INSERT INTO jarvis_models (
                 id, name, tier, filename, local_path, expected_sha256, verified_sha256,
                 size_bytes, min_ram_gb, quantization, context_length, provenance_url,
-                license, installed, verified, verified_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                download_url, license, recommended, installed, verified, verified_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 tier = excluded.tier,
@@ -103,7 +103,9 @@ impl Database {
                 quantization = excluded.quantization,
                 context_length = excluded.context_length,
                 provenance_url = excluded.provenance_url,
+                download_url = excluded.download_url,
                 license = excluded.license,
+                recommended = excluded.recommended,
                 installed = excluded.installed,
                 verified = excluded.verified,
                 verified_at = COALESCE(excluded.verified_at, jarvis_models.verified_at)",
@@ -120,7 +122,9 @@ impl Database {
                 m.quantization,
                 m.context_length as i64,
                 m.provenance_url,
+                m.download_url,
                 m.license,
+                if m.recommended { 1i64 } else { 0i64 },
                 if m.installed { 1i64 } else { 0i64 },
                 if m.verified { 1i64 } else { 0i64 },
                 m.verified_at,
@@ -134,7 +138,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, name, tier, filename, local_path, expected_sha256, verified_sha256,
                     size_bytes, min_ram_gb, quantization, context_length, provenance_url,
-                    license, installed, verified, verified_at
+                    download_url, license, recommended, installed, verified, verified_at
              FROM jarvis_models ORDER BY min_ram_gb ASC, name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -151,10 +155,12 @@ impl Database {
                 quantization: row.get(9)?,
                 context_length: row.get::<_, i64>(10)?.max(512) as u32,
                 provenance_url: row.get(11)?,
-                license: row.get(12)?,
-                installed: row.get::<_, i64>(13)? != 0,
-                verified: row.get::<_, i64>(14)? != 0,
-                verified_at: row.get(15)?,
+                download_url: row.get(12)?,
+                license: row.get(13)?,
+                recommended: row.get::<_, i64>(14)? != 0,
+                installed: row.get::<_, i64>(15)? != 0,
+                verified: row.get::<_, i64>(16)? != 0,
+                verified_at: row.get(17)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)

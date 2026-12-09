@@ -4,7 +4,7 @@ use crate::{
     AppState,
 };
 use aura_db::SmartHubProfilePrefsRecord;
-use aura_smarthub::{SmartHubCommandRequest, SmartHubError};
+use aura_smarthub::{scan_local_matter_and_thread_mdns, SmartHubCommandRequest, SmartHubError};
 use axum::{
     extract::{Path, State},
     http::HeaderMap,
@@ -220,4 +220,168 @@ pub async fn update_smarthub_preferences(
         .update_profile_prefs(&prefs)
         .map_err(map_smarthub_err)?;
     Ok(Json(updated))
+}
+
+// -----------------------------------------------------------------------------
+// Direct Matter Controller Endpoints (Independent of Home Assistant)
+// -----------------------------------------------------------------------------
+
+pub async fn get_matter_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _p = authenticate_principal(&headers, &state.db)?;
+    let status = state.smarthub.status().map_err(map_smarthub_err)?;
+    let nodes = state
+        .smarthub
+        .list_matter_nodes()
+        .map_err(map_smarthub_err)?;
+    let peers = state
+        .smarthub
+        .list_matter_discovered_peers()
+        .map_err(map_smarthub_err)?;
+    let thread_routers: Vec<_> = peers
+        .iter()
+        .filter(|p| p.service_type == "_meshcop._udp")
+        .cloned()
+        .collect();
+    Ok(Json(serde_json::json!({
+        "matter": status.matter,
+        "nodes": nodes,
+        "discovered_peers": peers,
+        "thread_border_routers": thread_routers,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ConfigureDirectMatterRequest {
+    pub enabled: bool,
+    pub fabric_label: Option<String>,
+}
+
+pub async fn configure_matter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<ConfigureDirectMatterRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let admin = require_admin(&headers, &state)?;
+    let status = state
+        .smarthub
+        .configure_direct_matter(payload.enabled, payload.fabric_label.as_deref())
+        .map_err(map_smarthub_err)?;
+    let _ = state.db.record_jarvis_audit(
+        &admin.username,
+        "configure_direct_matter",
+        None,
+        "updated",
+        &serde_json::json!({"enabled": status.matter.direct_matter_enabled}).to_string(),
+    );
+    Ok(Json(serde_json::json!({ "matter": status.matter })))
+}
+
+pub async fn discover_matter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _p = authenticate_principal(&headers, &state.db)?;
+    let (mdns_peers, helper_res) = tokio::join!(
+        scan_local_matter_and_thread_mdns(&state.db),
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.smarthub.matter.discover_commissionable()
+        )
+    );
+    let helper_found = helper_res
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_else(|| serde_json::json!({ "devices": [] }));
+    let thread_routers: Vec<_> = mdns_peers
+        .iter()
+        .filter(|p| p.service_type == "_meshcop._udp")
+        .cloned()
+        .collect();
+    Ok(Json(serde_json::json!({
+        "mdns_peers": mdns_peers,
+        "thread_border_routers": thread_routers,
+        "commissionable_devices": helper_found["devices"],
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CommissionMatterRequest {
+    pub code: String,
+    pub name: Option<String>,
+    pub room_name: Option<String>,
+}
+
+pub async fn commission_matter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CommissionMatterRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let admin = require_admin(&headers, &state)?;
+    let node = state
+        .smarthub
+        .matter
+        .commission(
+            &payload.code,
+            payload.name.as_deref(),
+            payload.room_name.as_deref(),
+        )
+        .await
+        .map_err(map_smarthub_err)?;
+    let _ = state.db.record_jarvis_audit(
+        &admin.username,
+        "commission_matter_node",
+        Some(&node.node_id),
+        "commissioned",
+        &serde_json::json!({"name": node.name}).to_string(),
+    );
+    Ok(Json(
+        serde_json::json!({ "status": "commissioned", "node": node }),
+    ))
+}
+
+pub async fn open_matter_multi_admin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _admin = require_admin(&headers, &state)?;
+    let res = state
+        .smarthub
+        .matter
+        .open_multi_admin(&node_id)
+        .await
+        .map_err(map_smarthub_err)?;
+    Ok(Json(res))
+}
+
+pub async fn remove_matter_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let admin = require_admin(&headers, &state)?;
+    state
+        .smarthub
+        .matter
+        .remove_node(&node_id)
+        .await
+        .map_err(map_smarthub_err)?;
+    let _ = state.db.record_jarvis_audit(
+        &admin.username,
+        "remove_matter_node",
+        Some(&node_id),
+        "removed",
+        "{}",
+    );
+    Ok(Json(
+        serde_json::json!({ "status": "removed", "node_id": node_id }),
+    ))
 }

@@ -1,0 +1,26 @@
+{
+  "snapshot": {
+    "schemaVersion": 1,
+    "snapshotId": "snap_a1b2c3d4",
+    "createdAt": 1765276200000,
+    "sourceApp": "auraamp",
+    "sourceDeviceId": "auraamp-android-01",
+    "core": {
+      "activeProfileId": "p_admin",
+      "profiles": [
+        {
+          "id": "p_admin",
+          "name": "Owner",
+          "role": "ADMIN",
+          "updatedAt": 1765276200
+        }
+      ]
+    },
+    "modules": {
+      "smarthub_preferences": {
+        "favoriteEntities": ["matter.1.1"],
+        "pinnedScenes": []
+      }
+    }
+  }
+}

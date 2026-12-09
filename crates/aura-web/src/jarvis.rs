@@ -4,15 +4,18 @@ use crate::{
     AppState,
 };
 use aura_jarvis::{
-    ensure_catalog_seeded, AutonomyMode, BaselineEngine, JarvisService, RemediationActionType,
-    RemediationEngine,
+    detect_hardware_profile, detect_local_runtimes, ensure_catalog_seeded, AutonomyMode,
+    BaselineEngine, JarvisService, JarvisStreamChunk, RemediationActionType, RemediationEngine,
 };
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
+    response::sse::{Event as SseEvent, KeepAlive, Sse},
     Json,
 };
+use futures_util::stream::Stream;
 use serde::Deserialize;
+use std::convert::Infallible;
 use std::path::PathBuf;
 
 fn map_jarvis_err(err: aura_jarvis::JarvisError) -> ApiError {
@@ -122,7 +125,12 @@ pub async fn update_jarvis_config(
 
     state.db.update_jarvis_config(&cfg)?;
     let models = ensure_catalog_seeded(&state.db).map_err(map_jarvis_err)?;
-    JarvisService::apply_runtime_from_config(&state.jarvis.runtime, &cfg, &models);
+    JarvisService::apply_runtime_from_config(
+        &state.jarvis.runtime,
+        &cfg,
+        &models,
+        Some(&state.jarvis.models_dir),
+    );
     let _ = state.db.record_jarvis_audit(
         &admin.username,
         "update_jarvis_config",
@@ -175,10 +183,134 @@ pub async fn verify_jarvis_model_handler(
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
     .map_err(map_jarvis_err)?;
+
+    if let Ok(mut cfg) = state.db.get_jarvis_config() {
+        cfg.active_model_id = Some(verified.id.clone());
+        cfg.enabled = true;
+        let _ = state.db.update_jarvis_config(&cfg);
+        if let Ok(models) = ensure_catalog_seeded(&state.db) {
+            JarvisService::apply_runtime_from_config(
+                &state.jarvis.runtime,
+                &cfg,
+                &models,
+                Some(&state.jarvis.models_dir),
+            );
+        }
+    }
+
     Ok(Json(serde_json::json!({
         "status": "verified",
         "model": verified,
     })))
+}
+
+pub async fn get_jarvis_wizard_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _p = authenticate_principal(&headers, &state.db)?;
+    let hardware = detect_hardware_profile();
+    let runtimes = detect_local_runtimes(Some(&state.jarvis.models_dir));
+    let progress = state.jarvis.installer.progress();
+    let models = ensure_catalog_seeded(&state.db).map_err(map_jarvis_err)?;
+    let runtime = state.jarvis.runtime.metrics();
+    Ok(Json(serde_json::json!({
+        "hardware": hardware,
+        "runtimes": runtimes,
+        "progress": progress,
+        "models": models,
+        "runtime": runtime,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalRequest {
+    pub approved: bool,
+}
+
+pub async fn install_jarvis_runtime_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<ApprovalRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _admin = require_admin(&headers, &state)?;
+    let detected = state
+        .jarvis
+        .installer
+        .install_local_runtime(&state.db, Some(&state.jarvis.models_dir), payload.approved)
+        .await
+        .map_err(map_jarvis_err)?;
+    if let (Ok(cfg), Ok(models)) = (
+        state.db.get_jarvis_config(),
+        ensure_catalog_seeded(&state.db),
+    ) {
+        JarvisService::apply_runtime_from_config(
+            &state.jarvis.runtime,
+            &cfg,
+            &models,
+            Some(&state.jarvis.models_dir),
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "status": "installed",
+        "runtimes": detected,
+    })))
+}
+
+pub async fn download_jarvis_model_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(model_id): Path<String>,
+    Json(payload): Json<ApprovalRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _admin = require_admin(&headers, &state)?;
+    if !payload.approved {
+        return Err(ApiError::Forbidden(
+            "Explicit administrator approval (`approved: true`) is required".to_string(),
+        ));
+    }
+    let models = ensure_catalog_seeded(&state.db).map_err(map_jarvis_err)?;
+    if !models.iter().any(|m| m.id == model_id) {
+        return Err(ApiError::NotFound(format!("Unknown model '{}'", model_id)));
+    }
+    let jarvis = state.jarvis.clone();
+    let mid = model_id.clone();
+    tokio::spawn(async move {
+        if jarvis
+            .installer
+            .download_and_verify_model(&jarvis.db, &jarvis.models_dir, &mid, true)
+            .await
+            .is_ok()
+        {
+            if let (Ok(cfg), Ok(models)) = (
+                jarvis.db.get_jarvis_config(),
+                ensure_catalog_seeded(&jarvis.db),
+            ) {
+                JarvisService::apply_runtime_from_config(
+                    &jarvis.runtime,
+                    &cfg,
+                    &models,
+                    Some(&jarvis.models_dir),
+                );
+            }
+        }
+    });
+    Ok(Json(serde_json::json!({
+        "status": "started",
+        "model_id": model_id,
+    })))
+}
+
+pub async fn cancel_jarvis_download_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _admin = require_admin(&headers, &state)?;
+    let cancelled = state.jarvis.installer.cancel_active();
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
 }
 
 pub async fn list_jarvis_events(
@@ -257,6 +389,7 @@ pub async fn reset_jarvis_baselines(
 pub struct JarvisChatRequestBody {
     pub message: String,
     pub conversation_id: Option<String>,
+    pub request_id: Option<String>,
 }
 
 pub async fn jarvis_chat_handler(
@@ -277,6 +410,72 @@ pub async fn jarvis_chat_handler(
         .await
         .map_err(map_jarvis_err)?;
     Ok(Json(serde_json::to_value(reply).unwrap_or_default()))
+}
+
+pub async fn jarvis_chat_stream_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JarvisChatRequestBody>,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let p = authenticate_principal(&headers, &state.db)?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<JarvisStreamChunk>(128);
+    let jarvis = state.jarvis.clone();
+    let profile_id = p.profile_id.clone();
+    let user_id = p.user_id;
+    let conv_id = payload.conversation_id.clone();
+    let req_id = payload.request_id.clone();
+    let message = payload.message.clone();
+
+    tokio::spawn(async move {
+        if let Err(e) = jarvis
+            .chat_stream(
+                &profile_id,
+                user_id,
+                conv_id.as_deref(),
+                req_id.as_deref(),
+                &message,
+                tx.clone(),
+            )
+            .await
+        {
+            let _ = tx
+                .send(JarvisStreamChunk::Error {
+                    message: e.to_string(),
+                })
+                .await;
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let chunk = rx.recv().await?;
+        let ev_name = match &chunk {
+            JarvisStreamChunk::Meta { .. } => "meta",
+            JarvisStreamChunk::Token { .. } => "token",
+            JarvisStreamChunk::Done { .. } => "done",
+            JarvisStreamChunk::Error { .. } => "error",
+        };
+        let json = serde_json::to_string(&chunk).unwrap_or_else(|_| "{}".to_string());
+        Some((Ok(SseEvent::default().event(ev_name).data(json)), rx))
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+pub struct CancelChatRequest {
+    pub request_id: String,
+}
+
+pub async fn cancel_jarvis_chat_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CancelChatRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_same_origin_for_cookie_mutation(&headers)?;
+    let _p = authenticate_principal(&headers, &state.db)?;
+    let cancelled = state.jarvis.runtime.cancel_request(&payload.request_id);
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
 }
 
 pub async fn list_jarvis_conversations(

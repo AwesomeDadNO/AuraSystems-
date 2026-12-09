@@ -1,0 +1,13 @@
+{
+  "endpoint": "POST /api/auraguard/certificate/renew",
+  "auth": "Authorization: Bearer ac_...",
+  "request": {
+    "public_key_base64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...",
+    "challenge_signature_base64": "MEUCIQ..."
+  },
+  "response_content_type": "application/pkix-cert",
+  "response_headers": {
+    "X-AuraGuard-Epoch": "2",
+    "X-AuraGuard-Cert-NotAfter": "1799487600"
+  }
+}

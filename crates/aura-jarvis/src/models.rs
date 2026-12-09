@@ -165,17 +165,22 @@ impl RemediationActionType {
 pub struct HardwareProfile {
     pub os: String,
     pub arch: String,
+    pub cpu_brand: String,
     pub logical_cores: usize,
     pub total_ram_bytes: u64,
     pub total_ram_gb: u32,
+    pub apple_metal_supported: bool,
     pub recommended_tier: String,
+    pub recommended_model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeMetricsSnapshot {
     pub backend_state: String,
     pub active_backend: String,
+    pub apple_metal_active: bool,
     pub local_only_enforced: bool,
+    pub last_error: Option<String>,
     pub queued_jobs: usize,
     pub max_queue_depth: usize,
     pub completed_jobs: u64,
@@ -213,6 +218,9 @@ pub struct JarvisChatReply {
     pub message_id: String,
     pub reply: String,
     pub backend_used: String,
+    pub ai_generated: bool,
+    pub response_mode: String,
+    pub model_id: Option<String>,
     pub autonomy_mode: AutonomyMode,
     pub citations: Vec<ChatCitation>,
     pub proposed_remediation_id: Option<String>,

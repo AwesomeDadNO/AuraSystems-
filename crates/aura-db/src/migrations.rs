@@ -3,7 +3,7 @@ use rand::RngCore;
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 fn table_exists(tx: &Transaction<'_>, table: &str) -> Result<bool, DbError> {
     let count: i64 = tx.query_row(
@@ -125,6 +125,16 @@ pub fn run_migrations(conn: &mut Connection, db_file_path: Option<&Path>) -> Res
         apply_v5(&tx, now)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (5, 'v5_jarvis_smarthub_and_updates', ?1)",
+            params![now],
+        )?;
+        tx.commit()?;
+    }
+
+    if current_version < 6 {
+        let tx = conn.transaction()?;
+        apply_v6(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (6, 'v6_direct_matter_and_jarvis_installer', ?1)",
             params![now],
         )?;
         tx.commit()?;
@@ -846,6 +856,93 @@ fn apply_v5(tx: &Transaction<'_>, now: i64) -> Result<(), DbError> {
             id, enabled, provider, base_url, verify_tls, connection_state, updated_at
         ) VALUES (1, 0, 'home_assistant', '', 1, 'not_configured', ?1)",
         params![now],
+    )?;
+
+    Ok(())
+}
+
+fn apply_v6(tx: &Transaction<'_>) -> Result<(), DbError> {
+    ensure_column(
+        tx,
+        "jarvis_models",
+        "download_url",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        tx,
+        "jarvis_models",
+        "recommended",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    ensure_column(
+        tx,
+        "smarthub_config",
+        "ha_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        tx,
+        "smarthub_config",
+        "direct_matter_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        tx,
+        "smarthub_config",
+        "direct_matter_state",
+        "TEXT NOT NULL DEFAULT 'disabled'",
+    )?;
+    ensure_column(
+        tx,
+        "smarthub_config",
+        "direct_matter_fabric_label",
+        "TEXT NOT NULL DEFAULT 'AuraCore'",
+    )?;
+    ensure_column(
+        tx,
+        "smarthub_config",
+        "direct_matter_nodes_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(tx, "smarthub_config", "direct_matter_last_error", "TEXT")?;
+
+    tx.execute(
+        "UPDATE smarthub_config SET ha_enabled = enabled WHERE ha_enabled = 0 AND enabled = 1",
+        [],
+    )?;
+
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS matter_nodes (
+            node_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            vendor_name TEXT NOT NULL DEFAULT '',
+            product_name TEXT NOT NULL DEFAULT '',
+            serial_number TEXT,
+            room_id TEXT,
+            room_name TEXT,
+            transport TEXT NOT NULL DEFAULT 'ip',
+            available INTEGER NOT NULL DEFAULT 1,
+            multi_admin_fabrics INTEGER NOT NULL DEFAULT 1,
+            endpoints_json TEXT NOT NULL DEFAULT '[]',
+            commissioned_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS matter_discovered_peers (
+            instance_name TEXT PRIMARY KEY,
+            service_type TEXT NOT NULL,
+            hostname TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            discriminator INTEGER,
+            vendor_id INTEGER,
+            product_id INTEGER,
+            thread_network_name TEXT,
+            thread_version TEXT,
+            txt_json TEXT NOT NULL DEFAULT '{}',
+            discovered_at INTEGER NOT NULL
+        );",
     )?;
 
     Ok(())

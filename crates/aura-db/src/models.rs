@@ -370,7 +370,11 @@ pub struct JarvisModelRecord {
     pub quantization: String,
     pub context_length: u32,
     pub provenance_url: String,
+    #[serde(default)]
+    pub download_url: String,
     pub license: String,
+    #[serde(default)]
+    pub recommended: bool,
     pub installed: bool,
     pub verified: bool,
     pub verified_at: Option<i64>,
@@ -478,6 +482,7 @@ pub struct JarvisNotificationRecord {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SmartHubConfigRecord {
     pub enabled: bool,
+    pub ha_enabled: bool,
     pub provider: String,
     pub base_url: String,
     pub encrypted_token: Option<Vec<u8>>,
@@ -487,9 +492,47 @@ pub struct SmartHubConfigRecord {
     pub location_name: Option<String>,
     pub matter_via_ha_detected: bool,
     pub matter_entity_count: usize,
+    pub direct_matter_enabled: bool,
+    pub direct_matter_state: String,
+    pub direct_matter_fabric_label: String,
+    pub direct_matter_nodes_count: usize,
+    pub direct_matter_last_error: Option<String>,
     pub last_sync_at: Option<i64>,
     pub last_error: Option<String>,
     pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct MatterNodeRecord {
+    pub node_id: String,
+    pub name: String,
+    pub vendor_name: String,
+    pub product_name: String,
+    pub serial_number: Option<String>,
+    pub room_id: Option<String>,
+    pub room_name: Option<String>,
+    pub transport: String,
+    pub available: bool,
+    pub multi_admin_fabrics: i64,
+    pub endpoints_json: String,
+    pub commissioned_at: i64,
+    pub last_seen_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct MatterDiscoveredPeerRecord {
+    pub instance_name: String,
+    pub service_type: String,
+    pub hostname: String,
+    pub port: u16,
+    pub discriminator: Option<i64>,
+    pub vendor_id: Option<i64>,
+    pub product_id: Option<i64>,
+    pub thread_network_name: Option<String>,
+    pub thread_version: Option<String>,
+    pub txt_json: String,
+    pub discovered_at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

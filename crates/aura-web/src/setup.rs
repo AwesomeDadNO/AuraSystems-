@@ -171,6 +171,7 @@ pub async fn complete_setup_handler(
                 &state.jarvis.runtime,
                 &jcfg,
                 &models,
+                Some(&state.jarvis.models_dir),
             );
         }
     }

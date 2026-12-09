@@ -2812,8 +2812,8 @@ mod tests {
             .expect("seed v4");
         }
 
-        let db = Database::open(&db_file).expect("upgrade v4 -> v5");
-        assert_eq!(db.schema_version().expect("version"), 5);
+        let db = Database::open(&db_file).expect("upgrade v4 -> v6");
+        assert_eq!(db.schema_version().expect("version"), 6);
         assert!(db_file.with_extension("pre-migration-v4.bak").exists());
         assert!(db.has_users().expect("user preserved"));
         let cfg = db.get_server_config().expect("server_config");
