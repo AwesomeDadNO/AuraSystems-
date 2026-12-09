@@ -9,6 +9,10 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ## [Unreleased]
 
+### Changed
+
+- **AuraServer RC2 Baseline Lock (`STATUS.md`, `docs/RC2_VERIFICATION_REPORT.md`):** Recorded product owner physical acceptance sign-off (8/8 retest criteria passed at commit `e38212085a684a85d30f09902ca8af595cf75c79`), locked `AuraServer` RC2 as the `AuraAmp` V1 integration baseline, and recorded Tailscale, full-library Auto Discovery, TMDB verification, physical Matter testing, and advanced Jarvis security verification as outstanding tasks.
+
 ### Added
 
 - **TMDB Metadata Enrichment, Poster Caching & Grouped Media Browsing (`aura-media`, `aura-db`, `aura-web`):** Added automatic TMDB search/detail matching, genre extraction, local SQLite poster caching (`media_artwork`), Genre/Year/Sort filters, `Recently Added` section, TV Series -> Season -> Episode grouping, Music Artist -> Album -> Track grouping, and Detail/Metadata Override modals (`POST /api/media/:id/classify`) while preserving privacy for `home_video` files.
