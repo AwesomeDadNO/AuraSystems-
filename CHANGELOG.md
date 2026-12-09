@@ -54,6 +54,7 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Fixed
 
+- **Media Library `year=` Query String Deserialization Regression (`aura-web`):** Fixed `HTTP 400 Bad Request` (`cannot parse integer from empty string`) on `/api/media/overview` and `/api/media` when `year=` is empty by changing `MediaQuery.year` to `Option<String>` with `parsed_year() -> Option<i32>` and resolving `Recently Added` detail modal lookups in `index.html`.
 - **Authoritative Jarvis Runtime Status & Restart Persistence (`aura-jarvis`, `aura-guard`, `aura-web`):** Unified Jarvis runtime reporting (`ready`, `loading`, `installed`, `stopped`, `disabled`, `failed`, `not_installed`) across `/api/guard/status`, `/api/health`, `/api/settings`, and `/api/v1/jarvis/status`, synchronized `server_config.jarvis_enabled` with `jarvis_config.enabled`, auto-restored verified GGUF models on server restart, and removed invalid `-y` flag from `brew install llama.cpp`.
 
 - **Jarvis Loading State Polish & Tailscale Mode B State Isolation (`aura-jarvis`, `aura-connect`):**

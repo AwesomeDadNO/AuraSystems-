@@ -1677,6 +1677,7 @@
     let mediaCurrentKind = '';
     let mediaLayoutMode = 'grid';
     let mediaCurrentItems = [];
+    let mediaRecentItems = [];
     let mediaSeriesMap = {};
     let mediaAlbumsMap = {};
     let activeModalMediaId = null;
@@ -1745,12 +1746,13 @@
 
         const items = data.page.items || [];
         mediaCurrentItems = items;
+        mediaRecentItems = data.recently_added || [];
         mediaTotalItems = data.page.total || 0;
 
         // Render Recently Added shelf when on All tab with no search filter active
         const recentSec = document.getElementById('media-recent-section');
         const recentGrid = document.getElementById('media-recent-grid');
-        const recentItems = data.recently_added || [];
+        const recentItems = mediaRecentItems;
         if (recentSec && recentGrid && !kind && !cat && !q && !genre && !year && recentItems.length > 0 && mediaLayoutMode === 'grid') {
           recentSec.style.display = 'block';
           recentGrid.innerHTML = recentItems.slice(0, 6).map(m => {
@@ -1927,7 +1929,7 @@
     }
 
     function openMediaItemDetail(id) {
-      const m = mediaCurrentItems.find(x => x.id === id);
+      const m = mediaCurrentItems.find(x => x.id === id) || mediaRecentItems.find(x => x.id === id);
       if (!m) return;
       if (m.media_type === 'video' && m.video_category === 'series') {
         const key = (m.title || m.file_name).trim().toLowerCase();

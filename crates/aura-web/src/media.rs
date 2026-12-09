@@ -25,10 +25,20 @@ pub struct MediaQuery {
     pub kind: Option<String>,
     pub category: Option<String>,
     pub genre: Option<String>,
-    pub year: Option<i32>,
+    pub year: Option<String>,
     pub sort: Option<String>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+}
+
+impl MediaQuery {
+    pub fn parsed_year(&self) -> Option<i32> {
+        self.year
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| s.parse::<i32>().ok())
+    }
 }
 
 pub async fn get_media_files(
@@ -42,7 +52,7 @@ pub async fn get_media_files(
         params.kind.as_deref(),
         params.category.as_deref(),
         params.genre.as_deref(),
-        params.year,
+        params.parsed_year(),
         params.sort.as_deref(),
         false,
         params.offset.unwrap_or(0),
@@ -62,7 +72,7 @@ pub async fn get_media_overview(
         params.kind.as_deref(),
         params.category.as_deref(),
         params.genre.as_deref(),
-        params.year,
+        params.parsed_year(),
         params.sort.as_deref(),
         false,
         params.offset.unwrap_or(0),
@@ -563,5 +573,30 @@ pub async fn get_core_media_detail_client(
             }]
         }))),
         _ => Ok(Json(file_obj)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaQuery;
+    use axum::extract::Query;
+    use axum::http::Uri;
+
+    #[test]
+    fn test_media_query_deserializes_empty_year_and_filters() {
+        let uri: Uri =
+            "/api/media/overview?q=&kind=&category=&genre=&year=&sort=title&offset=0&limit=50"
+                .parse()
+                .expect("valid uri");
+        let Query(q) = Query::<MediaQuery>::try_from_uri(&uri).expect("must deserialize year=");
+        assert_eq!(q.parsed_year(), None);
+
+        let uri_year: Uri =
+            "/api/media/overview?q=&kind=video&category=movie&genre=&year=2024&sort=title"
+                .parse()
+                .expect("valid uri");
+        let Query(q_year) =
+            Query::<MediaQuery>::try_from_uri(&uri_year).expect("must deserialize year=2024");
+        assert_eq!(q_year.parsed_year(), Some(2024));
     }
 }
