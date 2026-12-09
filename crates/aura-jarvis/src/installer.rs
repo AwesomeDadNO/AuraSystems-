@@ -587,15 +587,18 @@ impl JarvisInstaller {
         );
 
         self.set_progress(WizardProgressSnapshot {
-            phase: "loading_model".to_string(),
+            phase: "ready".to_string(),
             active_model_id: Some(model.id.clone()),
             downloaded_bytes: size_bytes,
             total_bytes: size_bytes,
             percent: 100.0,
-            message: format!("Model {} verified and ready for activation", model.name),
+            message: format!(
+                "Model {} activated and ready for local AI inference",
+                model.name
+            ),
             last_error: None,
             elapsed_secs: download_start.elapsed().as_secs(),
-            logs: vec!["Model verified and stored.".to_string()],
+            logs: vec!["Model verified, activated, and ready.".to_string()],
         });
 
         Ok(model)

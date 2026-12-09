@@ -49,6 +49,10 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Fixed
 
+- **Jarvis Loading State Polish & Tailscale Mode B State Isolation (`aura-jarvis`, `aura-connect`):**
+  - **What:** Clean transition to `"ready"` phase upon model verification completion and isolated `--state` storage path for Mode B managed nodes.
+  - **Verification status:** Workspace tests passing.
+
 - **Jarvis Homebrew Non-Interactive Installer Supervisor (`aura-jarvis`, `index.html`):**
   - **What:** Non-interactive `NONINTERACTIVE=1` Homebrew execution, explicit PATH propagation, 10-minute timeout, stdout/stderr line streaming into snapshot `logs`, elapsed time tracking, and UI live log inspector & retry action.
   - **Why:** Prevent installation hangs when running under background daemon processes without terminal TTY.

@@ -326,10 +326,11 @@ pub async fn spawn_udp_discovery_responder(
     }
 }
 
-/// Connects or registers a Tailscale node using an auth key (`tailscale up --authkey ... --hostname auraserver`).
+/// Connects or registers an independent managed Tailscale node using an auth key (`--authkey`), state dir isolation, and `--hostname auraserver`.
 pub fn connect_tailscale_managed_node(
     auth_key: &str,
     hostname: &str,
+    state_dir: Option<&std::path::Path>,
 ) -> Result<TailscaleRuntimeStatus, String> {
     let candidates = [
         "tailscale",
@@ -352,19 +353,26 @@ pub fn connect_tailscale_managed_node(
     }
 
     let Some(bin) = found_bin else {
-        return Err("Tailscale CLI binary not installed on host system".to_string());
+        return Err("Tailscale binary (CLI or tsnet helper) is required for Mode B managed node registration.".to_string());
     };
 
-    let out = std::process::Command::new(bin)
-        .args([
-            "up",
-            "--authkey",
-            auth_key,
-            "--hostname",
-            hostname,
-            "--accept-routes=false",
-            "--shields-up=true",
-        ])
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args([
+        "up",
+        "--authkey",
+        auth_key,
+        "--hostname",
+        hostname,
+        "--accept-routes=false",
+        "--shields-up=true",
+    ]);
+
+    if let Some(s_dir) = state_dir {
+        let state_path = s_dir.join("tailscaled.state");
+        cmd.arg(format!("--state={}", state_path.display()));
+    }
+
+    let out = cmd
         .output()
         .map_err(|e| format!("Failed to execute tailscale up: {}", e))?;
 
@@ -373,5 +381,7 @@ pub fn connect_tailscale_managed_node(
         return Err(format!("tailscale up failed: {}", err_msg));
     }
 
-    Ok(detect_tailscale_status(8443))
+    let mut st = detect_tailscale_status(8443);
+    st.mode = "mode_b_managed_node".to_string();
+    Ok(st)
 }

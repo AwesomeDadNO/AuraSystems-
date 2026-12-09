@@ -1561,6 +1561,7 @@
                    <option value="series" ${m.video_category==='series'?'selected':''}>TV Series</option>
                    <option value="music_video" ${m.video_category==='music_video'?'selected':''}>Music Video</option>
                    <option value="home_video" ${m.video_category==='home_video'?'selected':''}>Home Video</option>
+                   <option value="unknown" ${m.video_category==='unknown'?'selected':''}>Needs Review</option>
                  </select>`;
             const details = m.media_type === 'audio'
               ? escHtml(m.album || '-')
