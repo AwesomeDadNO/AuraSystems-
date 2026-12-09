@@ -2,13 +2,13 @@
 
 **Date:** 2026-12-09  
 **Branch:** `feat/auraserver-rc2-jarvis-matter-acceptance`  
-**Baseline Commit:** `e38212085a684a85d30f09902ca8af595cf75c79`  
-**Status:** **BASELINE LOCKED — Physical Acceptance Passed (8/8 Criteria)**  
+**Baseline Commit:** `0671dadfd0c5c7498248e80a9e4200f3613e4ce8`  
+**Status:** **BASELINE LOCKED — Physical Acceptance & Tailscale Mode B Acceptance Passed**  
 **Next Milestone:** `AuraAmp` V1 Integration Baseline
 
-## Product Owner Physical Acceptance Sign-Off (8/8 Retest Criteria Passed)
+## Product Owner Physical Acceptance Sign-Off (All Retest Criteria & Tailscale Mode B Passed)
 
-Physical acceptance testing on macOS ARM64 (Apple M2, 16 GB RAM, Apple Metal) completed and passed all 8 retest criteria at commit `e38212085a684a85d30f09902ca8af595cf75c79`:
+Physical acceptance testing on macOS ARM64 (Apple M2, 16 GB RAM, Apple Metal) completed and passed all core retest criteria plus physical Tailscale Mode B remote access and streaming:
 
 1. **Core Server & Onboarding:** HTTPS bootstrap, first-run onboarding, session authentication, and web UI navigation.
 2. **Aura Design System:** Global application of original Aura color tokens and radial spotlight card gradients across all AuraWeb views.
@@ -18,6 +18,14 @@ Physical acceptance testing on macOS ARM64 (Apple M2, 16 GB RAM, Apple Metal) co
 6. **Jarvis Restart Persistence:** Automatic discovery of verified GGUF models (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`) and automatic `llama-server` (`-ngl 99`) launch on server restart.
 7. **Jarvis Live Inference & Concurrency:** Real local LLM token streaming over SSE alongside uninterrupted concurrent music streaming.
 8. **SmartHub & Direct Matter Foundation:** Supervised `@project-chip/matter.js` (`0.18.1`) controller sidecar and SmartHub status integration.
+9. **Tailscale Mode B Independent Managed Node (Physical Acceptance Passed):**
+   - Independent `tsnet` managed node works without host Tailscale installed (`Mode A` accurately reports `"Not installed"`).
+   - Node appears online in Tailscale Admin (`auraserver-1.tail6f1818.ts.net` / `100.77.182.107`).
+   - Remote HTTPS access (`https://auraserver-1.tail6f1818.ts.net:8443`) from another device works.
+   - Remote authenticated media streaming over the tailnet works.
+   - Automatic reconnection after AuraServer restart works without re-entering the Auth Key.
+   - Local AuraServer access remains available when Tailscale is connected or disconnected.
+   - Credentials (`vault_v1:` AES-256-GCM in SQLite via `LocalSecretVault`, `master.key` `0600`) and persistent node identity (`tailscale-tsnet/tailscaled.state`, `0700`) are securely stored, and `bin/aura-tsnet-helper` is compiled and packaged by `packaging/scripts/package-release.sh`.
 
 ## Summary of Physical Acceptance Blocker Resolutions
 
@@ -55,16 +63,17 @@ Physical acceptance testing on macOS ARM64 (Apple M2, 16 GB RAM, Apple Metal) co
 
 ## Outstanding Tasks (Deferred Beyond RC2 Baseline Lock)
 
-1. **Tailscale:** End-to-end physical verification of Mode A / Mode B managed-node remote connectivity and incoming authenticated client connections.
+1. **Tailscale Mode A & Coexistence:** Mode A accurately reports `"Not installed"` on the physical test host; actual Mode A connectivity and coexistence with an existing host Tailscale installation remain unverified.
 2. **Full-Library Auto Discovery:** Large-library multi-folder mixed media scanning and classification verification at scale.
 3. **TMDB Verification:** Live multi-title TMDB API metadata enrichment, poster/backdrop caching, and TV series/season/episode verification against a full video library.
 4. **Physical Matter Testing:** Commissioning and controlling physical Matter-over-Wi-Fi and Matter-over-Thread devices with Thread Border Router provisioning.
 5. **Advanced Jarvis Security Verification:** End-to-end verification of autonomous threat detection, remediation playbooks, rollback flows, and 7B–8B GGUF model benchmarking.
 
-## Automated Test Results (Baseline `e38212085a684a85d30f09902ca8af595cf75c79`)
+## Automated Test Results & Release Packaging
 
 - `cargo fmt --all -- --check`: **Passed** (0 diffs)
 - `cargo check --workspace --all-targets`: **Passed**
-- `cargo clippy --workspace --all-targets -- -D warnings` (macOS host): **Passed** (0 warnings)
-- `cargo test --workspace`: **40 passed (0 failed)**
+- `cargo clippy --workspace --all-targets -- -D warnings`: **Passed** (0 warnings on macOS & Linux CI)
+- `cargo test --workspace`: **41 passed (0 failed)**
 - `scripts/verify-changelog.sh --base f21db016`: **Passed**
+- `packaging/scripts/package-release.sh`: **Passed** (`bin/aura-core` + `bin/aura-tsnet-helper` + `SHA256SUMS.txt` packaged in `dist/auraserver-0.1.0-rc2-darwin-arm64`)

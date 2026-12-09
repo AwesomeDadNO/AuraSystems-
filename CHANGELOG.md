@@ -11,7 +11,7 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Added
 
-- **Independent Mode B `tsnet` Managed Tailscale Helper & Lifecycle Controls (`tsnet-helper`, `aura-connect`, `aura-web`):** Implemented `AuraServer/tsnet-helper` (official `tailscale.com/tsnet` userspace node) supervised by `TsnetNodeSupervisor` with isolated `0700` state directory (`tailscale-tsnet`), stdin-only credential passing, AES-256-GCM vault sealing (`vault_v1:`), automatic startup reconnect, userspace HTTPS TCP forwarding (`:8443` / `:443`), read-only Mode A host daemon reporting, and `POST /api/v1/tailscale/{connect,disconnect,remove}` + `GET /api/v1/tailscale/status` UI controls.
+- **Independent Mode B `tsnet` Managed Tailscale Helper & Lifecycle Controls (`tsnet-helper`, `aura-connect`, `aura-web`, `packaging`):** Implemented `AuraServer/tsnet-helper` (official `tailscale.com/tsnet` userspace node) supervised by `TsnetNodeSupervisor` with isolated `0700` state directory (`tailscale-tsnet`), stdin-only credential passing, AES-256-GCM vault sealing (`vault_v1:`), automatic startup reconnect, userspace HTTPS TCP forwarding (`:8443` / `:443`), read-only Mode A host daemon reporting, `POST /api/v1/tailscale/{connect,disconnect,remove}` + `GET /api/v1/tailscale/status` UI controls, and `bin/aura-tsnet-helper` release bundling in `packaging/scripts/package-release.sh`. Physical Mode B acceptance passed (Tailscale Admin registration, remote access, remote media streaming, and restart auto-reconnect).
 
 ### Fixed
 
