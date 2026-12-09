@@ -6,13 +6,13 @@
   <title>AuraServer — Local-First Hub</title>
   <style>
     :root {
-      --bg-top-left: #12151a;
-      --bg-top-center: #16181d;
-      --bg-top-right: #14171d;
-      --bg-bottom: #16181d;
-      --bg-deep: #0f1113;
-      --sidebar-bg: #0f1113;
-      --card-bg: rgba(25, 28, 35, 0.9);
+      --canvas-bottom: #0d0d0f;
+      --bg-left: #101216;
+      --bg-mid: #14171d;
+      --bg-right: #111318;
+      --card: #181b22;
+      --circle: rgba(255, 140, 0, 0.08);
+      --card-bg: var(--card);
       --card-border: rgba(255, 255, 255, 0.08);
       --tile-bg: #1f232b;
       --accent: #ff8c00;
@@ -21,6 +21,7 @@
       --status-active: #22c55e;
       --status-warn: #f59e0b;
       --status-danger: #ef4444;
+      --sidebar-bg: #0d0e11;
     }
 
     * {
@@ -31,12 +32,9 @@
     }
 
     body {
-      background-color: var(--bg-bottom);
-      background-image:
-        linear-gradient(180deg, transparent 0%, rgba(13, 13, 15, 0.45) 45%, var(--bg-bottom) 100%),
-        linear-gradient(90deg, var(--bg-top-left) 0%, var(--bg-top-center) 50%, var(--bg-top-right) 100%);
-      background-repeat: no-repeat;
-      background-size: 100% 100%;
+      background: linear-gradient(180deg, rgba(13,13,15,0) 0%, rgba(13,13,15,.55) 45%, var(--canvas-bottom) 92%), linear-gradient(90deg, var(--bg-left) 0%, var(--bg-mid) 50%, var(--bg-right) 100%);
+      background-attachment: fixed;
+      background-color: var(--canvas-bottom);
       color: var(--text-main);
       display: flex;
       height: 100vh;
@@ -392,7 +390,7 @@
     }
 
     .card {
-      background: var(--card-bg);
+      background: radial-gradient(circle 70px at calc(100% + 14px) -6px, var(--circle) 98%, transparent 100%), radial-gradient(circle 4px at calc(100% - 92px) 22px, rgba(255,138,61,.5) 96%, transparent 100%), radial-gradient(circle 3px at calc(100% - 34px) calc(100% - 18px), rgba(92,200,186,.45) 96%, transparent 100%), linear-gradient(165deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 38%), var(--card);
       border: 1px solid var(--card-border);
       border-radius: 16px;
       padding: 20px;
