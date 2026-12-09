@@ -320,10 +320,65 @@
       display: flex;
     }
 
-    .top-grid {
+    .poster-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 18px;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 16px;
+      margin-top: 12px;
+    }
+    .poster-card {
+      background: var(--tile-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .poster-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+    }
+    .poster-img {
+      width: 100%;
+      height: 190px;
+      object-fit: cover;
+      background: #0d0f11;
+    }
+    .poster-info {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .poster-title {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .poster-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .media-view-mode-btn {
+      background: var(--tile-bg);
+      border: 1px solid var(--card-border);
+      color: var(--text-main);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .media-view-mode-btn.active {
+      background: var(--accent);
+      color: #FFF;
+      border-color: var(--accent);
     }
 
     .lower-grid {
@@ -960,26 +1015,25 @@
           </div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
-            <div id="media-scan-info" style="font-size:12px; color:var(--accent);">Ready</div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <input type="text" id="media-search-input" placeholder="Search title, artist, album, genre..." class="form-input" style="width:220px; padding:6px 10px; font-size:12px;" oninput="mediaPageOffset=0; fetchMedia()">
-              <select id="media-type-filter" class="form-input" style="width:110px; padding:6px 8px; font-size:12px;" onchange="mediaPageOffset=0; fetchMedia()">
-                <option value="">All Kinds</option>
-                <option value="audio">Audio</option>
-                <option value="video">Video</option>
-              </select>
-              <select id="media-cat-filter" class="form-input" style="width:145px; padding:6px 8px; font-size:12px;" onchange="mediaPageOffset=0; fetchMedia()">
-                <option value="">All Categories</option>
-                <option value="movie">Movies</option>
-                <option value="series">TV Series</option>
-                <option value="music_video">Music Videos</option>
-                <option value="home_video">Home Videos</option>
-                <option value="unknown">Needs Review</option>
-              </select>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;" id="media-category-tabs">
+              <button class="media-view-mode-btn active" onclick="setMediaCategoryTab('', this)">All</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('movie', this)">Movies</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('series', this)">TV Shows</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('audio', this)">Music</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('music_video', this)">Music Videos</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('home_video', this)">Home Videos</button>
+              <button class="media-view-mode-btn" onclick="setMediaCategoryTab('unknown', this)">Needs Review</button>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <input type="text" id="media-search-input" placeholder="Search title, artist, album..." class="form-input" style="width:200px; padding:6px 10px; font-size:12px;" oninput="mediaPageOffset=0; fetchMedia()">
+              <button class="media-view-mode-btn active" id="btn-layout-grid" onclick="setMediaLayout('grid')" title="Grid View">Grid</button>
+              <button class="media-view-mode-btn" id="btn-layout-table" onclick="setMediaLayout('table')" title="Table View">Table</button>
             </div>
           </div>
 
-          <table class="data-table">
+          <div id="media-grid-container" class="poster-grid"></div>
+
+          <table class="data-table" id="media-table-container" style="display:none;">
             <thead>
               <tr>
                 <th style="width:44px;">Cover</th>
@@ -1525,12 +1579,38 @@
       } catch (_) {}
     }
 
+    let mediaCurrentCategory = '';
+    let mediaCurrentKind = '';
+    let mediaLayoutMode = 'grid';
+
+    function setMediaCategoryTab(cat, btn) {
+      document.querySelectorAll('#media-category-tabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (cat === 'audio') {
+        mediaCurrentKind = 'audio';
+        mediaCurrentCategory = '';
+      } else {
+        mediaCurrentKind = cat ? 'video' : '';
+        mediaCurrentCategory = cat;
+      }
+      mediaPageOffset = 0;
+      fetchMedia();
+    }
+
+    function setMediaLayout(mode) {
+      mediaLayoutMode = mode;
+      document.getElementById('btn-layout-grid').className = 'media-view-mode-btn ' + (mode === 'grid' ? 'active' : '');
+      document.getElementById('btn-layout-table').className = 'media-view-mode-btn ' + (mode === 'table' ? 'active' : '');
+      document.getElementById('media-grid-container').style.display = mode === 'grid' ? 'grid' : 'none';
+      document.getElementById('media-table-container').style.display = mode === 'table' ? 'table' : 'none';
+    }
+
     // 3. AURAMEDIA
     async function fetchMedia() {
       try {
         const q = document.getElementById('media-search-input').value;
-        const kind = document.getElementById('media-type-filter').value;
-        const cat = document.getElementById('media-cat-filter').value;
+        const kind = mediaCurrentKind;
+        const cat = mediaCurrentCategory;
         const url = `/api/media/overview?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&category=${encodeURIComponent(cat)}&offset=${mediaPageOffset}&limit=${mediaPageLimit}`;
 
         const res = await fetch(url);
@@ -1544,11 +1624,30 @@
 
         const items = data.page.items || [];
         mediaTotalItems = data.page.total || 0;
+        const gridBox = document.getElementById('media-grid-container');
         const tbody = document.getElementById('media-tracks-list');
 
         if (items.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted);">No matching media items indexed. Configure a server folder and click "Scan Libraries".</td></tr>';
+          gridBox.innerHTML = '<div style="grid-column: 1 / -1; color:var(--text-muted); padding:20px 0;">No matching media items indexed. Configure a server folder and click "Scan Libraries".</div>';
+          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted);">No matching media items indexed.</td></tr>';
         } else {
+          gridBox.innerHTML = items.map(m => {
+            const displayTitle = m.title || m.file_name;
+            const sub = m.media_type === 'audio'
+              ? escHtml(m.artist || 'Audio Track')
+              : escHtml((m.video_category || 'video').replace('_',' ').toUpperCase() + (m.year ? ` • ${m.year}` : ''));
+            const coverUrl = `/api/library/cover/${encodeURIComponent(m.id)}`;
+            return `
+              <div class="poster-card" onclick="playMedia(${JSON.stringify(m.id).replace(/"/g,'&quot;')}, ${JSON.stringify(displayTitle).replace(/"/g,'&quot;')}, '${m.media_type}')">
+                <img src="${coverUrl}" alt="" class="poster-img" onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'140\' height=\'190\' viewBox=\'0 0 140 190\'><rect width=\'140\' height=\'190\' fill=\'%231a1d24\'/><text x=\'50%\' y=\'50%\' fill=\'%23ff8c00\' font-size=\'28\' text-anchor=\'middle\' dominant-baseline=\'middle\'>▶</text></svg>'">
+                <div class="poster-info">
+                  <div class="poster-title">${escHtml(displayTitle)}</div>
+                  <div class="poster-sub">${sub}</div>
+                </div>
+              </div>
+            `;
+          }).join('');
+
           tbody.innerHTML = items.map(m => {
             const displayTitle = m.title || m.file_name;
             const yearTag = m.year ? ` (${m.year})` : '';

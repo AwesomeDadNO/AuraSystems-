@@ -11,6 +11,8 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Added
 
+- **Plex/Jellyfin Media Poster Grid & Category Tabs (`aura-web`, `index.html`):** Added responsive poster grid UI, category tabs (Movies, TV Shows, Music, Music Videos, Home Videos, Needs Review), Grid/Table layout toggles, artwork fallback rendering, and one-click playback streaming.
+
 - **Mixed-Content Media Auto-Discovery ("Needs Review" Category):** Refined auto-classification in `aura-media` to categorize low-confidence videos as `"unknown"` ("Needs Review") rather than defaulting to home videos, paired with UI category filter support.
 - **Tailscale Managed Node Connection Helper (`aura-connect`):** Added `connect_tailscale_managed_node` for active CLI `--authkey` registration.
 
