@@ -72,6 +72,8 @@ pub struct DiscoveredPeer {
 pub struct TailscaleRuntimeStatus {
     pub installed: bool,
     pub connected: bool,
+    pub mode: String, // "mode_a_host_daemon" | "mode_b_managed_node" | "none"
+    pub node_name: Option<String>,
     pub backend_state: String,
     pub tailscale_ip: Option<String>,
     pub magic_dns_name: Option<String>,
@@ -133,6 +135,8 @@ pub fn detect_tailscale_status(https_port: u16) -> TailscaleRuntimeStatus {
             return TailscaleRuntimeStatus {
                 installed: true,
                 connected: false,
+                mode: "mode_a_host_daemon".to_string(),
+                node_name: None,
                 backend_state: "Stopped".to_string(),
                 tailscale_ip: None,
                 magic_dns_name: None,
@@ -178,9 +182,17 @@ pub fn detect_tailscale_status(https_port: u16) -> TailscaleRuntimeStatus {
                 None
             };
 
+            let node_name = val
+                .get("Self")
+                .and_then(|s| s.get("HostName"))
+                .and_then(|h| h.as_str())
+                .map(str::to_string);
+
             return TailscaleRuntimeStatus {
                 installed: true,
                 connected: running && (ts_ip.is_some() || dns_name.is_some()),
+                mode: "mode_a_host_daemon".to_string(),
+                node_name,
                 backend_state,
                 tailscale_ip: if running { ts_ip } else { None },
                 magic_dns_name: if running { dns_name } else { None },
@@ -192,6 +204,8 @@ pub fn detect_tailscale_status(https_port: u16) -> TailscaleRuntimeStatus {
     TailscaleRuntimeStatus {
         installed: false,
         connected: false,
+        mode: "none".to_string(),
+        node_name: None,
         backend_state: "Not installed".to_string(),
         tailscale_ip: None,
         magic_dns_name: None,

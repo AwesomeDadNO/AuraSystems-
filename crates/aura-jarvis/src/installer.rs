@@ -19,13 +19,15 @@ pub struct DetectedRuntimes {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WizardProgressSnapshot {
-    pub phase: String, // "idle" | "installing_runtime" | "downloading" | "verifying_sha256" | "loading_model" | "ready" | "cancelled" | "failed"
+    pub phase: String, // "idle" | "checking_requirements" | "detecting_homebrew" | "checking_existing_runtime" | "installing_runtime" | "verifying_runtime" | "downloading" | "verifying_sha256" | "loading_model" | "ready" | "cancelled" | "failed"
     pub active_model_id: Option<String>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub percent: f64,
     pub message: String,
     pub last_error: Option<String>,
+    pub elapsed_secs: u64,
+    pub logs: Vec<String>,
 }
 
 impl Default for WizardProgressSnapshot {
@@ -38,6 +40,8 @@ impl Default for WizardProgressSnapshot {
             percent: 0.0,
             message: "Ready for setup".to_string(),
             last_error: None,
+            elapsed_secs: 0,
+            logs: Vec::new(),
         }
     }
 }
@@ -144,51 +148,224 @@ impl JarvisInstaller {
             ));
         }
 
+        let start_time = std::time::Instant::now();
+        let mut logs = Vec::new();
+
+        self.set_progress(WizardProgressSnapshot {
+            phase: "checking_requirements".to_string(),
+            message: "Checking system requirements...".to_string(),
+            percent: 5.0,
+            elapsed_secs: start_time.elapsed().as_secs(),
+            logs: logs.clone(),
+            ..Default::default()
+        });
+
         let detected = detect_local_runtimes(models_dir);
+
+        self.set_progress(WizardProgressSnapshot {
+            phase: "checking_existing_runtime".to_string(),
+            message: "Checking for existing llama-server...".to_string(),
+            percent: 10.0,
+            elapsed_secs: start_time.elapsed().as_secs(),
+            logs: logs.clone(),
+            ..Default::default()
+        });
+
         if detected.llama_server_binary.is_some() {
+            logs.push("Existing compatible llama-server detected.".to_string());
             self.set_progress(WizardProgressSnapshot {
                 phase: "ready".to_string(),
                 message: "Compatible llama-server runtime already installed".to_string(),
                 percent: 100.0,
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
                 ..Default::default()
             });
             return Ok(detected);
         }
 
-        let Some(brew_bin) = detected.homebrew_binary else {
-            return Err(JarvisError::RuntimeUnavailable(
-                "Homebrew is not available for automated runtime installation; install llama.cpp manually and set runtime_binary_path"
-                    .to_string(),
-            ));
+        self.set_progress(WizardProgressSnapshot {
+            phase: "detecting_homebrew".to_string(),
+            message: "Detecting Homebrew binary path...".to_string(),
+            percent: 15.0,
+            elapsed_secs: start_time.elapsed().as_secs(),
+            logs: logs.clone(),
+            ..Default::default()
+        });
+
+        let Some(brew_bin) = detected.homebrew_binary.clone() else {
+            let err_msg = "Homebrew is not available for automated runtime installation; install llama.cpp manually and set runtime_binary_path".to_string();
+            logs.push(format!("ERROR: {}", err_msg));
+            self.set_progress(WizardProgressSnapshot {
+                phase: "failed".to_string(),
+                message: "Homebrew not found".to_string(),
+                last_error: Some(err_msg.clone()),
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
+                ..Default::default()
+            });
+            return Err(JarvisError::RuntimeUnavailable(err_msg));
         };
+
+        logs.push(format!("Using Homebrew binary at {}", brew_bin));
 
         self.set_progress(WizardProgressSnapshot {
             phase: "installing_runtime".to_string(),
             message: "Installing llama.cpp with Apple Metal acceleration via Homebrew..."
                 .to_string(),
-            percent: 10.0,
+            percent: 25.0,
+            elapsed_secs: start_time.elapsed().as_secs(),
+            logs: logs.clone(),
             ..Default::default()
         });
 
-        let out = tokio::process::Command::new(&brew_bin)
-            .args(["install", "llama.cpp"])
-            .kill_on_drop(true)
-            .output()
-            .await?;
+        // Ensure PATH environment includes /opt/homebrew/bin, /usr/local/bin, /usr/bin, /bin
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let full_path = format!(
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{}",
+            existing_path
+        );
 
-        if !out.status.success() {
-            let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let mut cmd = tokio::process::Command::new(&brew_bin);
+        cmd.args(["install", "llama.cpp"])
+            .env("NONINTERACTIVE", "1")
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+            .env("PATH", full_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let err_msg = format!("Failed to spawn brew process: {}", e);
+                logs.push(format!("ERROR: {}", err_msg));
+                self.set_progress(WizardProgressSnapshot {
+                    phase: "failed".to_string(),
+                    message: "Homebrew spawn failed".to_string(),
+                    last_error: Some(err_msg.clone()),
+                    elapsed_secs: start_time.elapsed().as_secs(),
+                    logs,
+                    ..Default::default()
+                });
+                return Err(JarvisError::RuntimeUnavailable(err_msg));
+            }
+        };
+
+        use tokio::io::AsyncBufReadExt;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<String>(100);
+
+        if let Some(out) = stdout {
+            let tx = log_tx.clone();
+            tokio::spawn(async move {
+                let mut reader = tokio::io::BufReader::new(out).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = tx.send(line).await;
+                }
+            });
+        }
+        if let Some(err) = stderr {
+            let tx = log_tx.clone();
+            tokio::spawn(async move {
+                let mut reader = tokio::io::BufReader::new(err).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = tx.send(line).await;
+                }
+            });
+        }
+        drop(log_tx);
+
+        let timeout_duration = std::time::Duration::from_secs(600); // 10 min timeout
+        let mut status_opt = None;
+
+        let wait_fut = async {
+            loop {
+                tokio::select! {
+                    res = child.wait() => {
+                        status_opt = res.ok();
+                        break;
+                    }
+                    Some(line) = log_rx.recv() => {
+                        let trimmed = line.trim().to_string();
+                        if !trimmed.is_empty() {
+                            logs.push(trimmed.clone());
+                            if logs.len() > 100 {
+                                logs.remove(0);
+                            }
+                            self.set_progress(WizardProgressSnapshot {
+                                phase: "installing_runtime".to_string(),
+                                message: format!("Installing: {}", trimmed),
+                                percent: 50.0,
+                                elapsed_secs: start_time.elapsed().as_secs(),
+                                logs: logs.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            }
+        };
+
+        if tokio::time::timeout(timeout_duration, wait_fut)
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+            let err_msg = "Homebrew installation timed out after 10 minutes".to_string();
+            logs.push(format!("ERROR: {}", err_msg));
+            self.set_progress(WizardProgressSnapshot {
+                phase: "failed".to_string(),
+                message: "Installation timed out".to_string(),
+                last_error: Some(err_msg.clone()),
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
+                ..Default::default()
+            });
+            return Err(JarvisError::RuntimeUnavailable(err_msg));
+        }
+
+        // Collect remaining logs
+        while let Ok(line) = log_rx.try_recv() {
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() {
+                logs.push(trimmed);
+                if logs.len() > 100 {
+                    logs.remove(0);
+                }
+            }
+        }
+
+        let status = status_opt.unwrap_or_default();
+        if !status.success() {
+            let last_line = logs
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "Unknown brew exit code".to_string());
             self.set_progress(WizardProgressSnapshot {
                 phase: "failed".to_string(),
                 message: "Homebrew llama.cpp installation failed".to_string(),
-                last_error: Some(err_msg.clone()),
+                last_error: Some(last_line.clone()),
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
                 ..Default::default()
             });
             return Err(JarvisError::RuntimeUnavailable(format!(
                 "brew install llama.cpp failed: {}",
-                err_msg
+                last_line
             )));
         }
+
+        self.set_progress(WizardProgressSnapshot {
+            phase: "verifying_runtime".to_string(),
+            message: "Verifying installed llama-server runtime...".to_string(),
+            percent: 90.0,
+            elapsed_secs: start_time.elapsed().as_secs(),
+            logs: logs.clone(),
+            ..Default::default()
+        });
 
         let after = detect_local_runtimes(models_dir);
         if let Some(ref srv_path) = after.llama_server_binary {
@@ -204,17 +381,31 @@ impl JarvisInstaller {
                 "installed",
                 r#"{"provider":"homebrew","package":"llama.cpp"}"#,
             );
+            logs.push(format!(
+                "Successfully verified llama-server at {}",
+                srv_path
+            ));
             self.set_progress(WizardProgressSnapshot {
                 phase: "ready".to_string(),
                 message: "Installed llama.cpp (Apple Metal enabled)".to_string(),
                 percent: 100.0,
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
                 ..Default::default()
             });
             Ok(after)
         } else {
-            Err(JarvisError::RuntimeUnavailable(
-                "llama.cpp installed but llama-server binary was not found".to_string(),
-            ))
+            let err_msg = "llama.cpp installed but llama-server binary was not found in PATH or standard locations".to_string();
+            logs.push(format!("ERROR: {}", err_msg));
+            self.set_progress(WizardProgressSnapshot {
+                phase: "failed".to_string(),
+                message: "Verification failed".to_string(),
+                last_error: Some(err_msg.clone()),
+                elapsed_secs: start_time.elapsed().as_secs(),
+                logs,
+                ..Default::default()
+            });
+            Err(JarvisError::RuntimeUnavailable(err_msg))
         }
     }
 
@@ -254,6 +445,7 @@ impl JarvisInstaller {
             *g = Some(tx);
         }
 
+        let download_start = std::time::Instant::now();
         self.set_progress(WizardProgressSnapshot {
             phase: "downloading".to_string(),
             active_model_id: Some(model.id.clone()),
@@ -262,6 +454,11 @@ impl JarvisInstaller {
             percent: 0.0,
             message: format!("Downloading {}...", model.filename),
             last_error: None,
+            elapsed_secs: download_start.elapsed().as_secs(),
+            logs: vec![format!(
+                "Starting download of {} ({})",
+                model.name, model.filename
+            )],
         });
 
         let mut child = tokio::process::Command::new("/usr/bin/curl")
@@ -317,6 +514,8 @@ impl JarvisInstaller {
                             model.filename, pct
                         ),
                         last_error: None,
+                        elapsed_secs: download_start.elapsed().as_secs(),
+                        logs: vec![format!("Downloaded {:.2} MB / {:.2} MB", bytes as f64 / 1_048_576.0, expected_size as f64 / 1_048_576.0)],
                     });
                 }
             }
@@ -334,6 +533,8 @@ impl JarvisInstaller {
             percent: 99.9,
             message: format!("Verifying GGUF header & SHA-256 for {}...", model.filename),
             last_error: None,
+            elapsed_secs: download_start.elapsed().as_secs(),
+            logs: vec!["Verifying GGUF header and digest...".to_string()],
         });
 
         let expected_sha = model.expected_sha256.clone();
@@ -389,8 +590,10 @@ impl JarvisInstaller {
             downloaded_bytes: size_bytes,
             total_bytes: size_bytes,
             percent: 100.0,
-            message: format!("Model '{}' verified; loading runtime...", model.name),
+            message: format!("Model {} verified and ready for activation", model.name),
             last_error: None,
+            elapsed_secs: download_start.elapsed().as_secs(),
+            logs: vec!["Model verified and stored.".to_string()],
         });
 
         Ok(model)

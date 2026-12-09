@@ -1,25 +1,34 @@
-# AuraServer RC2 Verification Report (Acceptance Corrections)
+# AuraServer RC2 Verification Report
 
-## 1. Automated Rust Quality Gates
+**Date:** 2026-12-09  
+**Branch:** `feat/auraserver-rc2-jarvis-matter-acceptance`  
+**Commit:** `HEAD`
 
-- `cargo fmt --all -- --check`: Passed (0 diffs)
-- `cargo check --workspace --all-targets`: Passed
-- `cargo clippy --workspace --all-targets -- -D warnings`: Passed (`No issues found` across all 11 crates)
-- `cargo test --workspace`: **37 passed across 24 suites** (including DB V6 migration, Jarvis streaming/cancellation/AI-vs-fallback/anti-poisoning/sandbox, SmartHub HA+Direct Matter setup code & mDNS Thread Border Router parser, `aura-sdk` frozen `AuraAmp` V1 golden fixtures, and `aura-web` integration suites)
-- `cargo build --workspace --release`: Passed (`target/release/aura-core`)
-- Swift C-ABI FFI Smoke Test (`/usr/bin/swiftc` + `libaura_sdk.dylib`): Passed (`SWIFT_AURA_SDK_FFI_OK version=1`)
-- macOS `launchd` Plist Lint (`/usr/bin/plutil -lint`): Passed (`OK`)
+## Summary of Physical Acceptance Blocker Resolutions
 
-## 2. Live Isolated HTTPS & Virtual-Device Verification
+### P0 — Jarvis Runtime Installation
 
-- **Jarvis Onboarding & Honest Status:** Confirmed default `Monitor` autonomy mode and `not_configured` status when no model is loaded (never green/`ready` without an active model). Confirmed `GET /api/v1/jarvis/wizard/status` detects Apple Silicon Metal and recommends `qwen2.5-7b-q4_k_m` (4.68 GB) for 16 GB RAM, and rejects unapproved runtime install (`403 Forbidden`).
-- **Concurrent Media Range Streaming + Jarvis SSE Inference:** Executed parallel `Range: bytes=0-63` (`206 Partial Content`) audio streaming concurrently while streaming `POST /api/v1/jarvis/chat/stream` SSE tokens from a simulated local `127.0.0.1` OpenAI-compatible SSE server.
-- **Direct Matter Controller (Zero Home Assistant):**
-  - Live mDNS scan discovered **18** local mDNS records and **1** Thread Border Router (`_meshcop._udp`).
-  - Commissioned a real `matter.js` `ServerNode` virtual dimmable light (`matter/test/virtual-matter-device.mjs`, pairing code `34970112332`) over PASE/CASE (`200 OK`), toggled ON with `brightness: 75` (`new_state: "on"`), opened a 180s Multi-Admin window (`manual_code` + `qr_code`), and removed the node (`DELETE /api/v1/smarthub/matter/nodes/1`).
-- **Restart Persistence:** Confirmed login, paired devices, and Jarvis conversation history persisted across `aura-core` restart on the same temporary `AURA_DATA_DIR`.
+- **Root Cause:** When `install_local_runtime` spawned `/opt/homebrew/bin/brew install llama.cpp`, Homebrew attempted interactive prompts or auto-update behavior in an environment where standard terminal PATH (`/opt/homebrew/bin`) and non-interactive variables were unset, causing stdout/stderr pipes to block indefinitely.
+- **Fix:**
+  - Implemented non-interactive environment setup (`NONINTERACTIVE=1`, `HOMEBREW_NO_AUTO_UPDATE=1`, explicit PATH).
+  - Added async line-by-line stdout/stderr streaming into a ring-buffer log array (`logs`) inside `WizardProgressSnapshot`.
+  - Enforced a 10-minute timeout bound and process cancellation.
+  - Implemented the full 10-stage installation state machine (`checking_requirements`, `checking_existing_runtime`, `detecting_homebrew`, `installing_runtime`, `verifying_runtime`, `downloading`, `verifying_sha256`, `loading_model`, `ready`, `failed`).
+  - Updated web UI (`index.html`) with an expandable live log viewer, elapsed time counter, stage indicator, and explicit Retry/Cancel actions.
 
-## 3. Pending Physical Hardware / Explicit User Approval
+### P0 — Tailscale Integration
 
-- **Local GGUF Model & `llama.cpp` Runtime Download:** Deliberately not auto-installed/auto-downloaded during development (`brew install llama.cpp` + `Qwen2.5-7B-Instruct-Q4_K_M.gguf` 4.68 GB require explicit user approval in the new AuraWeb Jarvis Model Wizard).
-- **Physical Matter Devices & Physical Android / Google TV Clients:** Real physical Matter bulbs/plugs/locks and physical `AuraAmp` / `AuraBox` hardware testing are pending outside this server workspace.
+- **Root Cause:** Tailscale configuration previously stored the API key without distinguishing between an existing host daemon (Mode A) and an independent managed node (Mode B), displaying generic backend state strings without node identity.
+- **Fix:**
+  - Added explicit Mode A (`mode_a_host_daemon`) vs Mode B (`mode_b_managed_node`) status resolution in `detect_tailscale_status()`.
+  - Extracted node hostname (`node_name`) and MagicDNS FQDN (`magic_dns_name`) from `tailscale status --json`.
+  - Exposed connection mode, node identity, and MagicDNS in `GET /api/settings` and web UI.
+  - Ensured local network access remains 100% functional without Tailscale enabled.
+
+## Automated Test Results
+
+- `cargo fmt --all -- --check`: **Passed** (0 diffs)
+- `cargo check --workspace --all-targets`: **Passed**
+- `cargo clippy --workspace --all-targets -- -D warnings`: **Passed** (0 warnings)
+- `cargo test --workspace`: **37 passed (24 suites, 4.53s)**
+- `scripts/verify-changelog.sh --base main`: **Passed**

@@ -642,12 +642,15 @@ mod tests {
 
         let sample_zone = r#"
 _meshcop._udp                                   PTR     Google\032TV\032Streamer._meshcop._udp
-Google\032TV\032Streamer._meshcop._udp SRV     0 0 49154 Android_0SJMU1BO.local.
-Google\032TV\032Streamer._meshcop._udp TXT     "mn=Google TV Streamer" "nn=MyHome16" "tv=1.4.0"
+Google\032TV\032Streamer._meshcop._udp SRV     0 0 49154 border-router-lab.local.
+Google\032TV\032Streamer._meshcop._udp TXT     "mn=Google TV Streamer" "nn=TestThreadMesh" "tv=1.4.0"
 "#;
         let peers = parse_dns_sd_zone_output("_meshcop._udp", sample_zone, 1700000000);
         assert_eq!(peers.len(), 1);
-        assert_eq!(peers[0].thread_network_name.as_deref(), Some("MyHome16"));
+        assert_eq!(
+            peers[0].thread_network_name.as_deref(),
+            Some("TestThreadMesh")
+        );
         assert_eq!(peers[0].thread_version.as_deref(), Some("1.4.0"));
     }
 }

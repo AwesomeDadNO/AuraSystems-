@@ -876,12 +876,24 @@
               <div style="font-size:12px; color:var(--text-muted);" id="jarvis-hw-info">Detecting host hardware...</div>
               <div style="font-size:12px; color:var(--text-muted);" id="jarvis-runtime-detail">Runtime: checking...</div>
               <div style="font-size:12px; color:var(--text-muted);" id="jarvis-baseline-info">Baseline confidence: -</div>
-              <div id="jarvis-wizard-progress" style="display:none; background:var(--tile-bg); padding:8px 10px; border-radius:8px; border:1px solid var(--card-border); font-size:12px;">
-                <div id="jarvis-wizard-msg">Working...</div>
+              <div id="jarvis-wizard-progress" style="display:none; background:var(--tile-bg); padding:10px 12px; border-radius:8px; border:1px solid var(--card-border); font-size:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <strong id="jarvis-wizard-stage">Stage: Idle</strong>
+                  <span style="color:var(--text-muted); font-size:11px;" id="jarvis-wizard-elapsed">Elapsed: 0s</span>
+                </div>
+                <div id="jarvis-wizard-msg" style="margin-top:4px;">Working...</div>
                 <div style="height:6px; background:#0f1113; border-radius:4px; margin-top:6px; overflow:hidden;">
                   <div id="jarvis-wizard-bar" style="height:100%; width:0%; background:var(--accent); transition:width 0.3s;"></div>
                 </div>
-                <button class="action-btn" style="margin-top:6px; padding:3px 8px; font-size:11px;" onclick="cancelJarvisDownload()">Cancel Download</button>
+                <div id="jarvis-wizard-err" style="color:var(--status-danger); margin-top:4px; display:none;"></div>
+                <details style="margin-top:6px; font-size:11px;" id="jarvis-logs-details">
+                  <summary style="cursor:pointer; color:var(--text-muted);">View Live Log Output</summary>
+                  <pre id="jarvis-wizard-logs" style="margin-top:4px; max-height:120px; overflow-y:auto; background:#0d0f11; padding:6px; border-radius:4px; white-space:pre-wrap; font-family:monospace; color:#a0a0a0;"></pre>
+                </details>
+                <div style="display:flex; gap:6px; margin-top:8px;" id="jarvis-wizard-actions">
+                  <button class="action-btn" id="jarvis-cancel-btn" style="padding:3px 8px; font-size:11px;" onclick="cancelJarvisTask()">Cancel</button>
+                  <button class="action-btn action-btn-primary" id="jarvis-retry-btn" style="display:none; padding:3px 8px; font-size:11px;" onclick="installJarvisRuntime()">Retry Installation</button>
+                </div>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="action-btn action-btn-primary" onclick="saveJarvisConfig()">Save Policy</button>
@@ -2184,8 +2196,8 @@
         document.getElementById('setting-update-status').innerText = s.update_channel_status;
         document.getElementById('setting-tmdb-indicator').innerText = s.has_tmdb_key ? 'TMDB API key stored locally' : 'No TMDB API key stored';
         document.getElementById('setting-ts-key-indicator').innerText = s.has_tailscale_key
-          ? `Key stored (${s.tailscale_key_masked}) • Daemon: ${s.tailscale_backend_state}`
-          : `No Tailscale key stored • Daemon: ${s.tailscale_backend_state}`;
+          ? `Key stored (${s.tailscale_key_masked}) • Daemon: ${s.tailscale_backend_state} (${s.tailscale_mode === 'mode_a_host_daemon' ? 'Mode A: Existing Host Daemon' : 'Mode B: Managed Node'}${s.tailscale_node_name ? ' • Node: ' + s.tailscale_node_name : ''}${s.tailscale_magic_dns ? ' • MagicDNS: ' + s.tailscale_magic_dns : ''})`
+          : `No Tailscale key stored • Daemon: ${s.tailscale_backend_state} (${s.tailscale_mode === 'mode_a_host_daemon' ? 'Mode A: Existing Host Daemon' : 'Mode B: Managed Node'}${s.tailscale_node_name ? ' • Node: ' + s.tailscale_node_name : ''})`;
       } catch (_) {}
     }
 
@@ -2456,10 +2468,34 @@
           rtBtn.style.display = (!w.runtimes.llama_server_binary && w.runtimes.can_auto_install_runtime) ? 'inline-block' : 'none';
 
           const progBox = document.getElementById('jarvis-wizard-progress');
-          if (w.progress && ['installing_runtime', 'downloading', 'verifying_sha256', 'loading_model'].includes(w.progress.phase)) {
+          if (w.progress && w.progress.phase !== 'idle' && w.progress.phase !== 'ready') {
             progBox.style.display = 'block';
+            document.getElementById('jarvis-wizard-stage').innerText = `Stage: ${escHtml(w.progress.phase)}`;
+            document.getElementById('jarvis-wizard-elapsed').innerText = `Elapsed: ${w.progress.elapsed_secs || 0}s`;
             document.getElementById('jarvis-wizard-msg').innerText = w.progress.message;
             document.getElementById('jarvis-wizard-bar').style.width = `${(w.progress.percent || 0).toFixed(1)}%`;
+            
+            const errDiv = document.getElementById('jarvis-wizard-err');
+            const retryBtn = document.getElementById('jarvis-retry-btn');
+            const cancelBtn = document.getElementById('jarvis-cancel-btn');
+
+            if (w.progress.phase === 'failed') {
+              errDiv.style.display = 'block';
+              errDiv.innerText = w.progress.last_error || 'Operation failed';
+              retryBtn.style.display = 'inline-block';
+              cancelBtn.style.display = 'none';
+            } else {
+              errDiv.style.display = 'none';
+              retryBtn.style.display = 'none';
+              cancelBtn.style.display = 'inline-block';
+            }
+
+            if (w.progress.logs && w.progress.logs.length > 0) {
+              const logsPre = document.getElementById('jarvis-wizard-logs');
+              logsPre.innerText = w.progress.logs.join('\n');
+              logsPre.scrollTop = logsPre.scrollHeight;
+            }
+
             if (!jarvisWizardTimer) {
               jarvisWizardTimer = setInterval(fetchJarvis, 1000);
             }
@@ -2534,7 +2570,7 @@
       fetchJarvis();
     }
 
-    async function cancelJarvisDownload() {
+    async function cancelJarvisTask() {
       await fetch('/api/v1/jarvis/models/download/cancel', { method: 'POST' });
       fetchJarvis();
     }

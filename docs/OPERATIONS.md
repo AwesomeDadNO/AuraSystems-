@@ -14,3 +14,9 @@
 
 - Revoke compromised devices via `POST /api/connect/devices/:id/revoke` (or `DELETE /api/v1/link/me` from the device itself).
 - Devices renew CA-signed X.509 certificates via `POST /api/auraguard/certificate/renew`.
+
+## Changelog, Status & CI Gate
+
+- Production changes under `AuraServer/` require updating `../CHANGELOG.md` (and `CHANGELOG.md` in `AuraServer/`) plus `../STATUS.md` before pushing.
+- Validate locally before pushing with `../scripts/verify-changelog.sh --base main` and full Rust checks (`cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`).
+- Pull requests are gated by `.github/workflows/changelog-and-ci.yml`.
