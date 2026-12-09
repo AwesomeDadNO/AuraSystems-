@@ -1368,10 +1368,24 @@
                 <div style="font-size:11px; color:var(--text-muted); margin-top:3px;" id="setting-tmdb-indicator">Not configured</div>
               </div>
 
-              <div class="form-group" style="margin-bottom:4px;">
-                <label>Tailscale API Key (Optional Remote Access)</label>
-                <input type="password" class="form-input" id="setting-ts-key" placeholder="Leave empty to keep stored key">
-                <div style="font-size:11px; color:var(--text-muted); margin-top:3px;" id="setting-ts-key-indicator">Not configured</div>
+              <div style="background:var(--tile-bg); padding:12px 14px; border-radius:8px; border:1px solid var(--card-border);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <div style="font-size:13px; font-weight:600;">Tailscale Remote Access (Mode A & Mode B)</div>
+                  <span class="badge-status badge-muted" id="setting-ts-mode-badge">Mode: -</span>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;" id="setting-ts-host-summary">Mode A (Host Tailscale): Checking...</div>
+                <div style="font-size:11px; color:var(--text-2); margin-bottom:8px;" id="setting-ts-managed-summary">Mode B (Managed tsnet Node): Not connected</div>
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label>Tailscale Auth Key (Mode B Managed Node)</label>
+                  <input type="password" class="form-input" id="setting-ts-key" placeholder="tskey-auth-... (leave empty to reuse persisted node identity)">
+                  <div style="font-size:11px; color:var(--text-muted); margin-top:3px;" id="setting-ts-key-indicator">Not configured</div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="action-btn action-btn-primary" id="btn-ts-connect" onclick="connectManagedTailscale()">Connect Node</button>
+                  <button type="button" class="action-btn" id="btn-ts-disconnect" onclick="disconnectManagedTailscale()">Disconnect</button>
+                  <button type="button" class="action-btn" id="btn-ts-remove" style="color:var(--status-high);" onclick="removeManagedTailscaleNode()">Remove Node</button>
+                </div>
+                <div id="setting-ts-action-msg" style="font-size:11px; margin-top:6px; display:none;"></div>
               </div>
 
               <div style="display:flex; align-items:center; justify-content:space-between; background:var(--tile-bg); padding:12px 14px; border-radius:8px; border:1px solid var(--card-border);">
@@ -2710,9 +2724,120 @@
         document.getElementById('setting-jarvis-runtime-note').innerText = `Runtime state: ${s.jarvis_runtime_state}`;
         document.getElementById('setting-update-status').innerText = s.update_channel_status;
         document.getElementById('setting-tmdb-indicator').innerText = s.has_tmdb_key ? 'TMDB API key stored locally' : 'No TMDB API key stored';
+
+        const modeBadge = document.getElementById('setting-ts-mode-badge');
+        if (modeBadge) {
+          if (s.tailscale_managed_connected) {
+            modeBadge.className = 'badge-status badge-active';
+            modeBadge.innerText = 'Mode B: Managed Node (Connected)';
+          } else if (s.tailscale_host_connected) {
+            modeBadge.className = 'badge-status badge-active';
+            modeBadge.innerText = 'Mode A: Host Daemon (Connected)';
+          } else {
+            modeBadge.className = 'badge-status badge-muted';
+            modeBadge.innerText = `Status: ${s.tailscale_backend_state || 'Not Connected'}`;
+          }
+        }
+
+        const hostSum = document.getElementById('setting-ts-host-summary');
+        if (hostSum) {
+          if (s.tailscale_host_installed) {
+            const parts = [`State: ${s.tailscale_host_state}`];
+            if (s.tailscale_host_node_name) parts.push(`Node: ${s.tailscale_host_node_name}`);
+            if (s.tailscale_host_ip) parts.push(`IP: ${s.tailscale_host_ip}`);
+            if (s.tailscale_host_magic_dns) parts.push(`MagicDNS: ${s.tailscale_host_magic_dns}`);
+            hostSum.innerText = `Mode A (Existing Host Tailscale — read-only): ${parts.join(' • ')}`;
+          } else {
+            hostSum.innerText = 'Mode A (Existing Host Tailscale): Not installed on host';
+          }
+        }
+
+        const mgdSum = document.getElementById('setting-ts-managed-summary');
+        if (mgdSum) {
+          const mParts = [`State: ${s.tailscale_managed_state || 'Not Connected'}`, `Hostname: ${s.tailscale_managed_hostname || 'auraserver'}`];
+          if (s.tailscale_managed_ip) mParts.push(`IP: ${s.tailscale_managed_ip}`);
+          if (s.tailscale_managed_magic_dns) mParts.push(`MagicDNS: ${s.tailscale_managed_magic_dns}`);
+          if (s.tailscale_managed_url) mParts.push(`HTTPS: ${s.tailscale_managed_url}`);
+          if (s.tailscale_managed_identity_persisted) mParts.push('Identity Persisted');
+          if (s.tailscale_managed_error) mParts.push(`Note: ${s.tailscale_managed_error}`);
+          mgdSum.innerText = `Mode B (Independent Managed tsnet Node): ${mParts.join(' • ')}`;
+        }
+
         document.getElementById('setting-ts-key-indicator').innerText = s.has_tailscale_key
-          ? `Key stored (${s.tailscale_key_masked}) • Daemon: ${s.tailscale_backend_state} (${s.tailscale_mode === 'mode_a_host_daemon' ? 'Mode A: Existing Host Daemon' : 'Mode B: Managed Node'}${s.tailscale_node_name ? ' • Node: ' + s.tailscale_node_name : ''}${s.tailscale_magic_dns ? ' • MagicDNS: ' + s.tailscale_magic_dns : ''})`
-          : `No Tailscale key stored • Daemon: ${s.tailscale_backend_state} (${s.tailscale_mode === 'mode_a_host_daemon' ? 'Mode A: Existing Host Daemon' : 'Mode B: Managed Node'}${s.tailscale_node_name ? ' • Node: ' + s.tailscale_node_name : ''})`;
+          ? `Auth Key encrypted in vault (${s.tailscale_key_masked})${s.tailscale_managed_identity_persisted ? ' • Persisted node identity ready for auto-reconnect' : ''}`
+          : (s.tailscale_managed_identity_persisted
+              ? 'Persisted tsnet node identity present (no Auth Key needed to reconnect)'
+              : 'No Tailscale Auth Key stored');
+      } catch (_) {}
+    }
+
+    async function connectManagedTailscale() {
+      const msgEl = document.getElementById('setting-ts-action-msg');
+      const keyVal = document.getElementById('setting-ts-key').value.trim();
+      msgEl.style.display = 'block';
+      msgEl.style.color = 'var(--text-2)';
+      msgEl.innerText = 'Connecting independent Mode B tsnet node...';
+      try {
+        const res = await fetch('/api/v1/tailscale/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auth_key: keyVal || null, hostname: 'auraserver' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          document.getElementById('setting-ts-key').value = '';
+          if (data.managed_node_connected) {
+            msgEl.style.color = 'var(--status-active)';
+            msgEl.innerText = `Connected Mode B node '${data.managed_node_hostname}' (${data.managed_node_ip || data.managed_node_magic_dns || 'Running'}).`;
+          } else if (data.managed_node_error) {
+            msgEl.style.color = 'var(--status-high)';
+            msgEl.innerText = `Connect failed (${data.managed_node_backend_state}): ${data.managed_node_error}`;
+          } else {
+            msgEl.style.color = 'var(--accent)';
+            msgEl.innerText = `Node state: ${data.managed_node_backend_state}`;
+          }
+          fetchSettings();
+          fetchOverview();
+        } else {
+          msgEl.style.color = 'var(--status-high)';
+          msgEl.innerText = data.message || 'Failed to connect Mode B Tailscale node';
+        }
+      } catch (_) {
+        msgEl.style.color = 'var(--status-high)';
+        msgEl.innerText = 'Network error while connecting Mode B Tailscale node';
+      }
+    }
+
+    async function disconnectManagedTailscale() {
+      const msgEl = document.getElementById('setting-ts-action-msg');
+      msgEl.style.display = 'block';
+      msgEl.style.color = 'var(--text-2)';
+      msgEl.innerText = 'Disconnecting Mode B managed node...';
+      try {
+        const res = await fetch('/api/v1/tailscale/disconnect', { method: 'POST' });
+        if (res.ok) {
+          msgEl.style.color = 'var(--accent)';
+          msgEl.innerText = 'Mode B managed node disconnected (persisted identity preserved; host Tailscale untouched).';
+          fetchSettings();
+          fetchOverview();
+        }
+      } catch (_) {}
+    }
+
+    async function removeManagedTailscaleNode() {
+      const msgEl = document.getElementById('setting-ts-action-msg');
+      msgEl.style.display = 'block';
+      msgEl.style.color = 'var(--text-2)';
+      msgEl.innerText = 'Removing Mode B managed node identity...';
+      try {
+        const res = await fetch('/api/v1/tailscale/remove', { method: 'POST' });
+        if (res.ok) {
+          document.getElementById('setting-ts-key').value = '';
+          msgEl.style.color = 'var(--status-active)';
+          msgEl.innerText = 'Removed Mode B managed node state and cleared stored Auth Key (host Tailscale untouched).';
+          fetchSettings();
+          fetchOverview();
+        }
       } catch (_) {}
     }
 

@@ -41,14 +41,17 @@ Physical acceptance testing on macOS ARM64 (Apple M2, 16 GB RAM, Apple Metal) co
   - Implemented the full 10-stage installation state machine (`checking_requirements`, `checking_existing_runtime`, `detecting_homebrew`, `installing_runtime`, `verifying_runtime`, `downloading`, `verifying_sha256`, `loading_model`, `ready`, `failed`).
   - Updated web UI (`index.html`) with an expandable live log viewer, elapsed time counter, stage indicator, and explicit Retry/Cancel actions.
 
-### P0 — Tailscale Integration
+### P0 — Tailscale Integration (Mode A Read-Only Host & Mode B Independent `tsnet` Node)
 
-- **Root Cause:** Tailscale configuration previously stored the API key without distinguishing between an existing host daemon (Mode A) and an independent managed node (Mode B), displaying generic backend state strings without node identity.
+- **Root Cause:** Previous Mode B helper invoked the host `tailscale` CLI rather than running an independent userspace `tsnet` node, stored the Auth Key in plaintext SQLite, and lacked Connect / Disconnect / Remove Node lifecycle endpoints.
 - **Fix:**
-  - Added explicit Mode A (`mode_a_host_daemon`) vs Mode B (`mode_b_managed_node`) status resolution in `detect_tailscale_status()` and isolated `--state` storage support in `connect_tailscale_managed_node()`.
-  - Extracted node hostname (`node_name`) and MagicDNS FQDN (`magic_dns_name`) from `tailscale status --json`.
-  - Exposed connection mode, node identity, and MagicDNS in `GET /api/settings` and web UI.
-  - Ensured local network access remains 100% functional without Tailscale enabled.
+  - Built `AuraServer/tsnet-helper` using official `tailscale.com/tsnet` (`v1.106.4`) and supervised it from Rust (`TsnetNodeSupervisor` in `crates/aura-connect/src/discovery.rs`).
+  - Mode A (`detect_tailscale_status`) strictly inspects the host daemon read-only (`tailscale status --json`) and never modifies or disconnects host Tailscale.
+  - Mode B runs an independent userspace WireGuard/Tailscale node storing its state in `<data_dir>/tailscale-tsnet` (`0700`), receives configuration over `stdin` (never CLI args or logs), forwards `:8443` and `:443` in userspace to local AuraServer HTTPS (`127.0.0.1:8443`) without enabling Funnel, exit nodes, or subnet routing, and auto-reconnects across AuraServer restarts.
+  - Sealed stored Tailscale Auth Keys in SQLite using `LocalSecretVault` AES-256-GCM (`vault_v1:`) and redacted secrets from all status/error outputs.
+  - Added `GET /api/v1/tailscale/status` and `POST /api/v1/tailscale/{connect,disconnect,remove}` plus Connect, Disconnect, and Remove Node buttons in AuraWeb Settings.
+  - Live verification on the physical host confirmed `aura-tsnet-helper` previously registered `auraserver.tail6f1818.ts.net` (`100.98.225.64`) and, when tested against the stored single-use key `tskey-***gfjL` (`kEQ7DSz8i421CNTRL`) after state reset, honestly reports `NeedsLogin` (`API key kEQ7DSz8i421CNTRL not valid`) rather than simulating connectivity.
+  - Fixed Linux CI failure in `crates/aura-web/src/filesystem.rs` by gating `use std::path::Path as StdPath;` with `#[cfg(target_os = "macos")]`.
 
 ## Outstanding Tasks (Deferred Beyond RC2 Baseline Lock)
 

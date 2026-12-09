@@ -1,5 +1,4 @@
 use crate::{auth::authenticate_principal, errors::ApiError, AppState};
-use aura_connect::detect_tailscale_status;
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -45,7 +44,7 @@ pub async fn detailed_health_handler(
         .unwrap_or(0);
     let active_sessions = state.playback.list_sessions_for_profile("", true).len();
     let backup = state.backups.status_report(&state.db);
-    let ts = detect_tailscale_status(state.https_port);
+    let ts = state.tsnet.combined_status();
     let cfg = state.db.get_server_config()?;
 
     let sh_status = state.smarthub.status().ok();
@@ -92,6 +91,10 @@ pub async fn detailed_health_handler(
             "tailscale": {
                 "installed": ts.installed,
                 "connected": ts.connected,
+                "mode": ts.active_mode,
+                "node_name": ts.node_name,
+                "tailscale_ip": ts.tailscale_ip,
+                "magic_dns_name": ts.magic_dns_name,
                 "backend_state": ts.backend_state,
             },
             "musicbrainz_enabled": cfg.musicbrainz_enabled,

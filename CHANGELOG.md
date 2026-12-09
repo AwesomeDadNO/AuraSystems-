@@ -9,6 +9,14 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ## [Unreleased]
 
+### Added
+
+- **Independent Mode B `tsnet` Managed Tailscale Helper & Lifecycle Controls (`tsnet-helper`, `aura-connect`, `aura-web`):** Implemented `AuraServer/tsnet-helper` (official `tailscale.com/tsnet` userspace node) supervised by `TsnetNodeSupervisor` with isolated `0700` state directory (`tailscale-tsnet`), stdin-only credential passing, AES-256-GCM vault sealing (`vault_v1:`), automatic startup reconnect, userspace HTTPS TCP forwarding (`:8443` / `:443`), read-only Mode A host daemon reporting, and `POST /api/v1/tailscale/{connect,disconnect,remove}` + `GET /api/v1/tailscale/status` UI controls.
+
+### Fixed
+
+- **Linux CI `StdPath` Import Gate (`aura-web`):** Gated `use std::path::Path as StdPath;` with `#[cfg(target_os = "macos")]` in `crates/aura-web/src/filesystem.rs` so Linux `cargo clippy -- -D warnings` passes cleanly.
+
 ### Changed
 
 - **AuraServer RC2 Baseline Lock (`STATUS.md`, `docs/RC2_VERIFICATION_REPORT.md`):** Recorded product owner physical acceptance sign-off (8/8 retest criteria passed at commit `e38212085a684a85d30f09902ca8af595cf75c79`), locked `AuraServer` RC2 as the `AuraAmp` V1 integration baseline, and recorded Tailscale, full-library Auto Discovery, TMDB verification, physical Matter testing, and advanced Jarvis security verification as outstanding tasks.

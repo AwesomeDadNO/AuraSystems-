@@ -6,7 +6,6 @@ use crate::{
     errors::ApiError,
     AppState,
 };
-use aura_connect::detect_tailscale_status;
 use axum::{
     extract::{ConnectInfo, State},
     http::{header, HeaderMap},
@@ -105,7 +104,7 @@ pub async fn get_v1_state(
         .list_trusted_devices()
         .map(|v| v.into_iter().filter(|d| !d.revoked).count())
         .unwrap_or(0);
-    let ts = detect_tailscale_status(state.https_port);
+    let ts = state.tsnet.combined_status();
 
     Ok(Json(serde_json::json!({
         "server_id": cfg.server_id,
@@ -135,6 +134,13 @@ pub async fn complete_setup_handler(
     let is_local = is_local_loopback_request(peer.map(|c| c.0), &headers);
     let ttl_secs = 86400 * 7;
 
+    let sealed_ts_key = payload
+        .tailscale_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|k| crate::settings::seal_tailscale_key(&state.vault, k));
+
     let (user, session) = state.db.complete_initial_setup(
         &payload.admin_username,
         &payload.admin_password,
@@ -143,11 +149,24 @@ pub async fn complete_setup_handler(
         payload.video_dir.as_deref(),
         payload.jarvis_enabled.unwrap_or(false),
         payload.tmdb_api_key.as_deref(),
-        payload.tailscale_api_key.as_deref(),
+        sealed_ts_key.as_deref(),
         is_local,
         payload.bootstrap_token.as_deref(),
         ttl_secs,
     )?;
+
+    if let Some(raw_ts_key) = payload
+        .tailscale_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        let tsnet_bg = state.tsnet.clone();
+        tokio::spawn(async move {
+            let _ = tsnet_bg.connect(Some(raw_ts_key), "auraserver").await;
+        });
+    }
 
     let _ = state.db.record_guard_event(
         "INFO",

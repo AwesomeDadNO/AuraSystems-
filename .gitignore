@@ -17,3 +17,4 @@ graphify-out/
 *.key
 *.pem
 .DS_Store
+tsnet-helper/aura-tsnet-helper

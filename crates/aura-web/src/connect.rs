@@ -61,7 +61,7 @@ pub struct ConnectDashboardInfo {
 }
 
 fn resolve_advertised_host(state: &AppState, headers: &HeaderMap) -> String {
-    let ts = detect_tailscale_status(state.https_port);
+    let ts = state.tsnet.combined_status();
     if let Some(ip) = detect_primary_lan_ip() {
         return ip.to_string();
     }
@@ -82,7 +82,7 @@ pub async fn get_connect_info(
     headers: HeaderMap,
 ) -> Result<Json<ConnectDashboardInfo>, ApiError> {
     let _p = authenticate_principal(&headers, &state.db)?;
-    let ts = detect_tailscale_status(state.https_port);
+    let ts = state.tsnet.combined_status();
     let lan_ip = detect_primary_lan_ip().map(|ip| ip.to_string());
     let active_pair = state.db.get_active_pairing_session()?;
 

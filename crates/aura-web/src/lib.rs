@@ -19,7 +19,7 @@ pub mod updates;
 use aura_backup::BackupManager;
 use aura_connect::{
     detect_primary_lan_ip, detect_tailscale_status, DeviceInfo, DiscoveryRegistry, EventBus,
-    NodeRole, P2pPairingEngine, Platform, PlaybackSessionManager,
+    NodeRole, P2pPairingEngine, Platform, PlaybackSessionManager, TsnetNodeSupervisor,
 };
 use aura_db::Database;
 use aura_guard::{LocalSecretVault, PersistentServerIdentity};
@@ -59,6 +59,7 @@ pub struct AppState {
     pub scanner: ScanCoordinator,
     pub jarvis: JarvisService,
     pub smarthub: SmartHubService,
+    pub tsnet: TsnetNodeSupervisor,
 }
 
 impl AppState {
@@ -126,6 +127,7 @@ impl AppState {
             https_port,
         );
         let smarthub = SmartHubService::new(db.clone(), vault.clone(), events.clone(), &data_dir);
+        let tsnet = TsnetNodeSupervisor::new(&data_dir, https_port);
 
         Ok(Self {
             db,
@@ -145,6 +147,7 @@ impl AppState {
             scanner,
             jarvis,
             smarthub,
+            tsnet,
         })
     }
 }
@@ -348,6 +351,22 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/settings",
             get(settings::get_settings).post(settings::update_settings),
+        )
+        .route(
+            "/v1/tailscale/status",
+            get(settings::get_tailscale_status_handler),
+        )
+        .route(
+            "/v1/tailscale/connect",
+            post(settings::connect_tailscale_handler),
+        )
+        .route(
+            "/v1/tailscale/disconnect",
+            post(settings::disconnect_tailscale_handler),
+        )
+        .route(
+            "/v1/tailscale/remove",
+            post(settings::remove_tailscale_node_handler),
         )
         // Jarvis Local Security Intelligence & Model Wizard
         .route("/v1/jarvis/status", get(jarvis::get_jarvis_status))

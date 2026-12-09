@@ -123,6 +123,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let spki_pin = state.identity.spki_pin.clone();
     state.smarthub.start_live_sync();
+
+    // Auto-reconnect Mode B managed tsnet node on startup if enabled and identity or vault key is present
+    if let Ok(scfg) = state.db.get_server_config() {
+        let persisted = state.tsnet.identity_persisted();
+        let stored_key =
+            aura_web::settings::open_tailscale_key(&state.vault, scfg.tailscale_api_key.as_deref());
+        if scfg.tailscale_enabled && (persisted || stored_key.is_some()) {
+            let tsnet_bg = state.tsnet.clone();
+            let reconnect_key = if persisted { None } else { stored_key };
+            tokio::spawn(async move {
+                let _ = tsnet_bg.connect(reconnect_key, "auraserver").await;
+            });
+        }
+    }
+
     let app = create_router(state);
 
     let handle = axum_server::Handle::new();

@@ -11,6 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
+#[cfg(target_os = "macos")]
 use std::path::Path as StdPath;
 
 #[derive(Deserialize)]
