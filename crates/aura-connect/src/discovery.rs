@@ -325,3 +325,53 @@ pub async fn spawn_udp_discovery_responder(
         }
     }
 }
+
+/// Connects or registers a Tailscale node using an auth key (`tailscale up --authkey ... --hostname auraserver`).
+pub fn connect_tailscale_managed_node(
+    auth_key: &str,
+    hostname: &str,
+) -> Result<TailscaleRuntimeStatus, String> {
+    let candidates = [
+        "tailscale",
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/usr/bin/tailscale",
+    ];
+
+    let mut found_bin = None;
+    for bin in candidates {
+        if std::process::Command::new(bin)
+            .arg("version")
+            .output()
+            .is_ok()
+        {
+            found_bin = Some(bin);
+            break;
+        }
+    }
+
+    let Some(bin) = found_bin else {
+        return Err("Tailscale CLI binary not installed on host system".to_string());
+    };
+
+    let out = std::process::Command::new(bin)
+        .args([
+            "up",
+            "--authkey",
+            auth_key,
+            "--hostname",
+            hostname,
+            "--accept-routes=false",
+            "--shields-up=true",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to execute tailscale up: {}", e))?;
+
+    if !out.status.success() {
+        let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("tailscale up failed: {}", err_msg));
+    }
+
+    Ok(detect_tailscale_status(8443))
+}

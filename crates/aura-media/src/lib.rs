@@ -964,8 +964,13 @@ pub fn parse_video_filename_and_context(
             .any(|p| p == "series" || p == "tv shows" || p == "shows")
     {
         "series".to_string()
-    } else {
+    } else if matches!(library_kind, Some("movies" | "movie"))
+        || year.is_some()
+        || parent_names.iter().any(|p| p == "movies" || p == "films")
+    {
         "movie".to_string()
+    } else {
+        "unknown".to_string()
     };
 
     let title_tokens = if cut_index > 0 {

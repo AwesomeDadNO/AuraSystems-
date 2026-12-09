@@ -11,6 +11,9 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Added
 
+- **Mixed-Content Media Auto-Discovery ("Needs Review" Category):** Refined auto-classification in `aura-media` to categorize low-confidence videos as `"unknown"` ("Needs Review") rather than defaulting to home videos, paired with UI category filter support.
+- **Tailscale Managed Node Connection Helper (`aura-connect`):** Added `connect_tailscale_managed_node` for active CLI `--authkey` registration.
+
 - **Modular Rust Workspace (`v0.1.0-rc2` foundation):** `aura-core`, `aura-db`, `aura-guard`, `aura-connect`, `aura-sync`, `aura-media`, `aura-backup`, `aura-jarvis`, `aura-smarthub`, `aura-sdk`, and `aura-web` replacing legacy Go/demo stubs.
   - **Why:** Deliver production-ready local-first media, pairing, security, synchronization, AI security intelligence, and smart-home control with zero telemetry and no Docker requirement.
   - **Affected components:** `Cargo.toml`, `crates/*`, `packaging/*`.
