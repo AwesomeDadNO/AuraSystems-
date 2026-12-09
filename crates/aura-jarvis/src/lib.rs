@@ -47,7 +47,20 @@ impl JarvisService {
         key_file_path: Option<PathBuf>,
         https_port: u16,
     ) -> Self {
-        let cfg = db.get_jarvis_config().ok();
+        let mut cfg = db.get_jarvis_config().ok();
+        let srv_cfg = db.get_server_config().ok();
+        if let (Some(ref mut jc), Some(ref sc)) = (&mut cfg, &srv_cfg) {
+            if jc.enabled != sc.jarvis_enabled {
+                if jc.enabled {
+                    let mut sc_upd = sc.clone();
+                    sc_upd.jarvis_enabled = true;
+                    let _ = db.update_server_config(&sc_upd);
+                } else if sc.jarvis_enabled {
+                    jc.enabled = true;
+                    let _ = db.update_jarvis_config(jc);
+                }
+            }
+        }
         let max_q = cfg.as_ref().map(|c| c.max_queue_depth).unwrap_or(8);
         let timeout = cfg
             .as_ref()
@@ -67,8 +80,19 @@ impl JarvisService {
                     .join("models")
             });
 
-        if let Ok(models) = ensure_catalog_seeded(&db) {
-            if let Some(ref c) = cfg {
+        if let Ok(models) = ensure_catalog_seeded_with_dir(&db, Some(&models_dir)) {
+            if let Some(ref mut c) = cfg {
+                let active_valid = c
+                    .active_model_id
+                    .as_deref()
+                    .map(|id| models.iter().any(|m| m.id == id && m.verified))
+                    .unwrap_or(false);
+                if c.enabled && !active_valid {
+                    if let Some(first_verified) = models.iter().find(|m| m.verified) {
+                        c.active_model_id = Some(first_verified.id.clone());
+                        let _ = db.update_jarvis_config(c);
+                    }
+                }
                 Self::apply_runtime_from_config(&runtime, c, &models, Some(&models_dir));
             }
         }
@@ -110,18 +134,6 @@ impl JarvisService {
 
         let detected = detect_local_runtimes(models_dir);
         let apple_metal = detected.apple_metal_acceleration;
-
-        let Some(model) = active else {
-            runtime.stop_managed_server();
-            let _ = runtime.set_backend(InferenceBackend::Unavailable {
-                state: "not_configured".to_string(),
-                reason: "No verified local GGUF model active — use the Jarvis Model Wizard to install or verify a model"
-                    .to_string(),
-                last_error: None,
-            });
-            return;
-        };
-
         let server_bin = cfg
             .runtime_binary_path
             .as_deref()
@@ -129,6 +141,30 @@ impl JarvisService {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| detected.llama_server_binary.as_deref().map(PathBuf::from));
+        let has_any_runtime = server_bin.is_some()
+            || detected.llama_cli_binary.is_some()
+            || detected.ollama_binary.is_some();
+
+        let Some(model) = active else {
+            runtime.stop_managed_server();
+            let (st, msg) = if has_any_runtime {
+                (
+                    "installed",
+                    "Local AI runtime is installed, but no verified GGUF model is active yet — activate or download a model in the Jarvis Wizard",
+                )
+            } else {
+                (
+                    "not_installed",
+                    "No local AI runtime or verified GGUF model active — use the Jarvis Model Wizard to install",
+                )
+            };
+            let _ = runtime.set_backend(InferenceBackend::Unavailable {
+                state: st.to_string(),
+                reason: msg.to_string(),
+                last_error: None,
+            });
+            return;
+        };
 
         match cfg.runtime_backend.as_str() {
             "llama_cli" => {
@@ -173,7 +209,7 @@ impl JarvisService {
         }
 
         let _ = runtime.set_backend(InferenceBackend::Unavailable {
-            state: "not_configured".to_string(),
+            state: "not_installed".to_string(),
             reason: format!(
                 "Model '{}' is verified, but no llama-server binary was found. Click 'Install Local Runtime' in the Jarvis Wizard.",
                 model.name
@@ -182,9 +218,161 @@ impl JarvisService {
         });
     }
 
+    pub fn authoritative_runtime_status(&self) -> AuthoritativeJarvisRuntimeStatus {
+        let cfg = self.db.get_jarvis_config().ok();
+        let srv_cfg = self.db.get_server_config().ok();
+        let enabled = cfg
+            .as_ref()
+            .map(|c| c.enabled)
+            .or_else(|| srv_cfg.as_ref().map(|s| s.jarvis_enabled))
+            .unwrap_or(false);
+        let mode_label = cfg
+            .as_ref()
+            .map(|c| match c.autonomy_mode.as_str() {
+                "guardian" => "Guardian Mode",
+                "adaptive_guardian" => "Adaptive Guardian Mode",
+                "advanced" => "Advanced Mode",
+                _ => "Monitor Mode",
+            })
+            .unwrap_or("Monitor Mode");
+
+        let models =
+            ensure_catalog_seeded_with_dir(&self.db, Some(&self.models_dir)).unwrap_or_default();
+        let active_id = cfg.as_ref().and_then(|c| c.active_model_id.clone());
+        let active_model = active_id
+            .as_deref()
+            .and_then(|id| models.iter().find(|m| m.id == id && m.verified))
+            .or_else(|| models.iter().find(|m| m.verified));
+        let active_model_name = active_model.map(|m| m.name.clone());
+
+        let detected = detect_local_runtimes(Some(&self.models_dir));
+        let runtime_bin = cfg
+            .as_ref()
+            .and_then(|c| c.runtime_binary_path.clone())
+            .or_else(|| detected.llama_server_binary.clone())
+            .or_else(|| detected.llama_cli_binary.clone());
+
+        let metrics = self.runtime.metrics();
+        let raw_state = if !enabled {
+            "disabled".to_string()
+        } else {
+            match metrics.backend_state.as_str() {
+                "ready" => "ready".to_string(),
+                "loading" => "loading".to_string(),
+                "failed" => "failed".to_string(),
+                "stopped" => "stopped".to_string(),
+                "installed" => "installed".to_string(),
+                _ => {
+                    if runtime_bin.is_some() {
+                        if active_model.is_some() {
+                            "stopped".to_string()
+                        } else {
+                            "installed".to_string()
+                        }
+                    } else {
+                        "not_installed".to_string()
+                    }
+                }
+            }
+        };
+
+        let (display_state, status_summary, learning_mode) = match raw_state.as_str() {
+            "ready" => {
+                let mlabel = active_model_name
+                    .as_deref()
+                    .unwrap_or(metrics.active_backend.as_str());
+                let accel = if metrics.apple_metal_active {
+                    "Apple Metal"
+                } else {
+                    "Local CPU"
+                };
+                (
+                    if metrics.apple_metal_active {
+                        "Ready (Apple Metal)".to_string()
+                    } else {
+                        "Ready".to_string()
+                    },
+                    format!(
+                        "AuraGuard + Jarvis Local AI Active ({}, {}, {})",
+                        mlabel, accel, mode_label
+                    ),
+                    format!(
+                        "Local Behavioral Baseline + Grounded AI Inference ({} — Zero Telemetry)",
+                        mode_label
+                    ),
+                )
+            }
+            "loading" => {
+                let mlabel = active_model_name.as_deref().unwrap_or("Local GGUF Model");
+                (
+                    "Loading Model".to_string(),
+                    format!(
+                        "Deterministic AuraGuard Active (Loading {} into Local Runtime...)",
+                        mlabel
+                    ),
+                    format!("Local Behavioral Baseline Active ({} — Loading AI Model)", mode_label),
+                )
+            }
+            "installed" => (
+                "Installed (No Model Active)".to_string(),
+                "Deterministic AuraGuard Active (Local AI Runtime Installed — Select or Download a Model)"
+                    .to_string(),
+                "Local Behavioral Baseline Active (Deterministic Rules Only)".to_string(),
+            ),
+            "stopped" => {
+                let mlabel = active_model_name.as_deref().unwrap_or("Verified Model");
+                (
+                    "Stopped".to_string(),
+                    format!(
+                        "Deterministic AuraGuard Active (Jarvis Runtime Stopped — {} Verified)",
+                        mlabel
+                    ),
+                    "Local Behavioral Baseline Active (Runtime Stopped)".to_string(),
+                )
+            }
+            "failed" => {
+                let err_suffix = metrics
+                    .last_error
+                    .as_deref()
+                    .map(|e| format!(": {}", e))
+                    .unwrap_or_default();
+                (
+                    "Failed".to_string(),
+                    format!(
+                        "Deterministic AuraGuard Active (Jarvis Runtime Failed{})",
+                        err_suffix
+                    ),
+                    "Deterministic Security Rules Only (Runtime Error)".to_string(),
+                )
+            }
+            "disabled" => (
+                "Disabled".to_string(),
+                "Deterministic AuraGuard Active (Jarvis AI Disabled)".to_string(),
+                "Opt-in Local Behavioral Learning Disabled".to_string(),
+            ),
+            _ => (
+                "Not Installed".to_string(),
+                "Deterministic AuraGuard Active (Jarvis Local AI Runtime Not Installed)"
+                    .to_string(),
+                "Deterministic Security Rules Only (No External AI Calls)".to_string(),
+            ),
+        };
+
+        AuthoritativeJarvisRuntimeStatus {
+            state: raw_state,
+            display_state,
+            status_summary,
+            learning_mode,
+            active_model_id: active_model.map(|m| m.id.clone()).or(active_id),
+            active_model_name,
+            apple_metal_active: metrics.apple_metal_active,
+            runtime_binary_path: runtime_bin,
+        }
+    }
+
     pub fn status_report(&self) -> Result<JarvisStatusReport, JarvisError> {
         let cfg = self.db.get_jarvis_config()?;
-        let models = ensure_catalog_seeded(&self.db)?;
+        let models = ensure_catalog_seeded_with_dir(&self.db, Some(&self.models_dir))?;
         let (baseline_confidence, learning_phase) = BaselineEngine::overall_confidence(&self.db)?;
         let open_events_count = self
             .db
@@ -567,5 +755,31 @@ mod tests {
         assert!(models
             .iter()
             .all(|m| !m.download_url.is_empty() && m.expected_sha256.len() == 64));
+    }
+
+    #[test]
+    fn test_authoritative_runtime_status_states_and_config_sync() {
+        let (_dir, db, _backups, svc) = test_ctx();
+        let auth_disabled = svc.authoritative_runtime_status();
+        assert_eq!(auth_disabled.state, "disabled");
+        assert_eq!(auth_disabled.display_state, "Disabled");
+
+        let mut jcfg = db.get_jarvis_config().expect("jcfg");
+        jcfg.enabled = true;
+        db.update_jarvis_config(&jcfg).expect("update jcfg");
+
+        svc.runtime
+            .set_backend(InferenceBackend::LlamaServerHttp {
+                endpoint: "http://127.0.0.1:55487".to_string(),
+                model_name: "Qwen 2.5 1.5B Instruct (Lightweight)".to_string(),
+                apple_metal: true,
+            })
+            .expect("set ready");
+        let auth_ready = svc.authoritative_runtime_status();
+        assert_eq!(auth_ready.state, "ready");
+        assert_eq!(auth_ready.display_state, "Ready (Apple Metal)");
+        assert!(auth_ready
+            .status_summary
+            .contains("AuraGuard + Jarvis Local AI Active"));
     }
 }

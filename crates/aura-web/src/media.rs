@@ -24,6 +24,9 @@ pub struct MediaQuery {
     pub q: Option<String>,
     pub kind: Option<String>,
     pub category: Option<String>,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    pub sort: Option<String>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
 }
@@ -34,10 +37,13 @@ pub async fn get_media_files(
     Query(params): Query<MediaQuery>,
 ) -> Result<Json<Vec<MediaItemRecord>>, ApiError> {
     let _p = authenticate_principal(&headers, &state.db)?;
-    let page = state.db.query_media_page(
+    let page = state.db.query_media_page_filtered(
         params.q.as_deref(),
         params.kind.as_deref(),
         params.category.as_deref(),
+        params.genre.as_deref(),
+        params.year,
+        params.sort.as_deref(),
         false,
         params.offset.unwrap_or(0),
         params.limit.unwrap_or(200),
@@ -51,20 +57,33 @@ pub async fn get_media_overview(
     Query(params): Query<MediaQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let _p = authenticate_principal(&headers, &state.db)?;
-    let page = state.db.query_media_page(
+    let page = state.db.query_media_page_filtered(
         params.q.as_deref(),
         params.kind.as_deref(),
         params.category.as_deref(),
+        params.genre.as_deref(),
+        params.year,
+        params.sort.as_deref(),
         false,
         params.offset.unwrap_or(0),
-        params.limit.unwrap_or(100),
+        params.limit.unwrap_or(150),
     )?;
+    let recently_added = state
+        .db
+        .query_media_page_filtered(None, None, None, None, None, Some("recent"), false, 0, 12)?
+        .items;
+    let (genres, years) = state.db.list_distinct_genres_and_years()?;
+    let category_counts = state.db.category_counts().unwrap_or_default();
     let libraries = state.db.list_media_libraries()?;
     let (audio_count, video_count, unavailable_count) = state.db.media_counts()?;
     let progress = state.scanner.progress_snapshot();
 
     Ok(Json(serde_json::json!({
         "page": page,
+        "recently_added": recently_added,
+        "genres": genres,
+        "years": years,
+        "category_counts": category_counts,
         "libraries": libraries,
         "counts": {
             "audio": audio_count,
@@ -171,6 +190,11 @@ pub async fn cancel_media_scan_handler(
 #[derive(Deserialize)]
 pub struct ClassifyRequest {
     pub video_category: String,
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub genre: Option<String>,
+    pub tmdb_id: Option<i64>,
+    pub refresh_tmdb: Option<bool>,
 }
 
 pub async fn manual_classify_handler(
@@ -182,16 +206,74 @@ pub async fn manual_classify_handler(
     enforce_same_origin_for_cookie_mutation(&headers)?;
     require_admin(&headers, &state)?;
     let cat = req.video_category.trim();
-    if !matches!(cat, "movie" | "series" | "music_video" | "home_video") {
+    if !matches!(
+        cat,
+        "movie" | "series" | "music_video" | "home_video" | "unknown"
+    ) {
         return Err(ApiError::BadRequest("Invalid video_category".to_string()));
     }
-    if !state.db.update_media_classification(&id, cat)? {
+
+    let mut rec = state
+        .db
+        .get_media_item_by_id(&id)
+        .map_err(|_| ApiError::NotFound("Media item not found".to_string()))?;
+    rec.video_category = Some(cat.to_string());
+    rec.manual_classification = true;
+    if let Some(ref t) = req.title {
+        if !t.trim().is_empty() {
+            rec.title = Some(t.trim().to_string());
+        }
+    }
+    if let Some(y) = req.year {
+        rec.year = Some(y);
+    }
+    if let Some(ref g) = req.genre {
+        if !g.trim().is_empty() {
+            rec.genre = Some(g.trim().to_string());
+        }
+    }
+
+    let want_refresh = req.refresh_tmdb.unwrap_or(false) || req.tmdb_id.is_some();
+    if want_refresh && cat != "home_video" && cat != "music_video" {
+        if let Ok(cfg) = state.db.get_server_config() {
+            if let Some(api_key) = cfg.tmdb_api_key.filter(|k| !k.trim().is_empty()) {
+                let db_clone = state.db.clone();
+                let mut rec_clone = rec.clone();
+                let explicit_id = req.tmdb_id;
+                if let Ok(enriched) = tokio::task::spawn_blocking(move || {
+                    if let Some(tid) = explicit_id {
+                        aura_media::enrich_tmdb_by_id(&db_clone, &api_key, &mut rec_clone, tid);
+                    } else {
+                        aura_media::enrich_tmdb_cached(&db_clone, &api_key, &mut rec_clone);
+                    }
+                    rec_clone
+                })
+                .await
+                {
+                    rec = enriched;
+                }
+            }
+        }
+    }
+
+    if !state.db.update_media_metadata_override(
+        &id,
+        cat,
+        rec.title.as_deref(),
+        rec.year,
+        rec.genre.as_deref(),
+        rec.overview.as_deref(),
+        rec.tmdb_id,
+        rec.artwork_id.as_deref(),
+    )? {
         return Err(ApiError::NotFound("Media item not found".to_string()));
     }
+    let updated_item = state.db.get_media_item_by_id(&id)?;
     Ok(Json(serde_json::json!({
         "status": "updated",
         "id": id,
         "video_category": cat,
+        "item": updated_item,
     })))
 }
 

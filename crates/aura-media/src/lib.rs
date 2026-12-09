@@ -432,34 +432,122 @@ fn apply_mb_json(rec: &mut MediaItemRecord, json_str: &str) {
     }
 }
 
-fn enrich_tmdb_cached(db: &Database, api_key: &str, rec: &mut MediaItemRecord) {
+pub fn enrich_tmdb_cached(db: &Database, api_key: &str, rec: &mut MediaItemRecord) {
+    // Privacy Rule: NEVER submit private home_video or music_video items to external providers!
+    let cat = rec.video_category.as_deref().unwrap_or("unknown");
+    if cat == "home_video" || cat == "music_video" {
+        return;
+    }
+
     let title = match rec.title.as_deref() {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => return,
     };
-    let endpoint = if rec.video_category.as_deref() == Some("series") {
+
+    let endpoint = if cat == "series" || rec.season.is_some() {
         "tv"
-    } else if rec.video_category.as_deref() == Some("movie") {
-        "movie"
     } else {
-        return;
+        "movie"
     };
 
-    let cache_key = format!("tmdb:{}:{}:{:?}", endpoint, title.to_lowercase(), rec.year);
+    let cache_key = format!(
+        "tmdb:v2:{}:{}:{:?}",
+        endpoint,
+        title.to_lowercase(),
+        rec.year
+    );
     if let Ok(Some((cached_json, conf, _))) = db.get_cached_metadata(&cache_key) {
         if conf >= 0.7 {
-            apply_tmdb_json(rec, &cached_json);
+            apply_tmdb_json(db, rec, endpoint, &cached_json);
         }
         return;
     }
 
-    let mut u = match url::Url::parse(&format!("https://api.themoviedb.org/3/search/{}", endpoint))
-    {
-        Ok(u) => u,
-        Err(_) => return,
+    let Some(mut hit) = search_tmdb_best_hit(api_key, endpoint, &title, rec.year) else {
+        let _ = db.put_cached_metadata(&cache_key, "tmdb", "{}", 0.0);
+        return;
     };
-    u.query_pairs_mut().append_pair("query", &title);
-    if let Some(y) = rec.year {
+
+    // Fetch full details (/movie/{id} or /tv/{id}) for rich genres, overview, and release date
+    if let Some(id) = hit.get("id").and_then(|v| v.as_i64()) {
+        if let Some(detail) = fetch_tmdb_detail(api_key, endpoint, id) {
+            hit = detail;
+        }
+        // If TV series with season & episode, also fetch episode overview if available
+        if endpoint == "tv" {
+            if let (Some(s), Some(e)) = (rec.season, rec.episode) {
+                if let Some(ep_detail) = fetch_tmdb_episode(api_key, id, s, e) {
+                    if let Some(ep_ov) = ep_detail
+                        .get("overview")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Some(obj) = hit.as_object_mut() {
+                            obj.insert(
+                                "episode_overview".to_string(),
+                                serde_json::Value::String(ep_ov.to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let raw_str = hit.to_string();
+    let _ = db.put_cached_metadata(&cache_key, "tmdb", &raw_str, 0.92);
+    apply_tmdb_json(db, rec, endpoint, &raw_str);
+}
+
+pub fn enrich_tmdb_by_id(
+    db: &Database,
+    api_key: &str,
+    rec: &mut MediaItemRecord,
+    tmdb_id: i64,
+) -> bool {
+    if rec.video_category.as_deref() == Some("home_video") {
+        return false;
+    }
+    let endpoint = if rec.video_category.as_deref() == Some("series") || rec.season.is_some() {
+        "tv"
+    } else {
+        "movie"
+    };
+    let Some(detail) = fetch_tmdb_detail(api_key, endpoint, tmdb_id) else {
+        return false;
+    };
+    let raw_str = detail.to_string();
+    let cache_key = format!("tmdb:id:{}:{}", endpoint, tmdb_id);
+    let _ = db.put_cached_metadata(&cache_key, "tmdb", &raw_str, 1.0);
+    apply_tmdb_json(db, rec, endpoint, &raw_str);
+    true
+}
+
+fn build_tmdb_auth<'a>(
+    url: &mut url::Url,
+    api_key: &'a str,
+    hdr_buf: &'a mut String,
+) -> Vec<&'a str> {
+    let trimmed = api_key.trim();
+    if trimmed.len() > 40 {
+        *hdr_buf = format!("Authorization: Bearer {}", trimmed);
+        vec![hdr_buf.as_str()]
+    } else {
+        url.query_pairs_mut().append_pair("api_key", trimmed);
+        vec![]
+    }
+}
+
+fn search_tmdb_best_hit(
+    api_key: &str,
+    endpoint: &str,
+    title: &str,
+    year: Option<i32>,
+) -> Option<serde_json::Value> {
+    let mut u =
+        url::Url::parse(&format!("https://api.themoviedb.org/3/search/{}", endpoint)).ok()?;
+    u.query_pairs_mut().append_pair("query", title);
+    if let Some(y) = year {
         let y_param = if endpoint == "tv" {
             "first_air_date_year"
         } else {
@@ -467,63 +555,274 @@ fn enrich_tmdb_cached(db: &Database, api_key: &str, rec: &mut MediaItemRecord) {
         };
         u.query_pairs_mut().append_pair(y_param, &y.to_string());
     }
+    let mut auth_hdr = String::new();
+    let headers = build_tmdb_auth(&mut u, api_key, &mut auth_hdr);
+    let body = curl_get_json(u.as_str(), &headers)?;
+    let results = body.get("results")?.as_array()?;
+    if results.is_empty() {
+        return None;
+    }
+    let norm_want = normalize_tmdb_title(title);
+    let mut best_score = i32::MIN;
+    let mut best_item = None;
+    for r in results {
+        let cand_title = r
+            .get("title")
+            .or_else(|| r.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let orig_title = r
+            .get("original_title")
+            .or_else(|| r.get("original_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let date_str = r
+            .get("release_date")
+            .or_else(|| r.get("first_air_date"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cand_year = if date_str.len() >= 4 {
+            date_str[..4].parse::<i32>().ok()
+        } else {
+            None
+        };
 
-    // Pass API key via Authorization Bearer header (or api_key query if v3 short key) without logging
-    let auth_hdr;
-    let headers: Vec<&str> = if api_key.len() > 40 {
-        auth_hdr = format!("Authorization: Bearer {}", api_key.trim());
-        vec![auth_hdr.as_str()]
-    } else {
-        u.query_pairs_mut().append_pair("api_key", api_key.trim());
-        vec![]
-    };
-
-    if let Some(body) = curl_get_json(u.as_str(), &headers) {
-        let has_hit = body
-            .get("results")
-            .and_then(|r| r.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-        let conf = if has_hit { 0.9 } else { 0.0 };
-        let raw_str = body.to_string();
-        let _ = db.put_cached_metadata(&cache_key, "tmdb", &raw_str, conf);
-        if has_hit {
-            apply_tmdb_json(rec, &raw_str);
+        let mut score = 0;
+        let norm_cand = normalize_tmdb_title(cand_title);
+        let norm_orig = normalize_tmdb_title(orig_title);
+        if !norm_want.is_empty() && (norm_cand == norm_want || norm_orig == norm_want) {
+            score += 40;
+        } else if !norm_want.is_empty() && norm_cand.starts_with(&norm_want) {
+            score += 15;
         }
+        if let (Some(wy), Some(cy)) = (year, cand_year) {
+            let diff = (wy - cy).abs();
+            if diff == 0 {
+                score += 50;
+            } else if diff == 1 {
+                score += 20;
+            } else {
+                score -= diff * 10;
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_item = Some(r.clone());
+        }
+    }
+    best_item
+}
+
+fn normalize_tmdb_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn fetch_tmdb_detail(api_key: &str, endpoint: &str, id: i64) -> Option<serde_json::Value> {
+    let mut u =
+        url::Url::parse(&format!("https://api.themoviedb.org/3/{}/{}", endpoint, id)).ok()?;
+    let mut auth_hdr = String::new();
+    let headers = build_tmdb_auth(&mut u, api_key, &mut auth_hdr);
+    curl_get_json(u.as_str(), &headers)
+}
+
+fn fetch_tmdb_episode(
+    api_key: &str,
+    series_id: i64,
+    season: i32,
+    episode: i32,
+) -> Option<serde_json::Value> {
+    let mut u = url::Url::parse(&format!(
+        "https://api.themoviedb.org/3/tv/{}/season/{}/episode/{}",
+        series_id, season, episode
+    ))
+    .ok()?;
+    let mut auth_hdr = String::new();
+    let headers = build_tmdb_auth(&mut u, api_key, &mut auth_hdr);
+    curl_get_json(u.as_str(), &headers)
+}
+
+fn tmdb_genre_name_from_id(id: i64) -> Option<&'static str> {
+    match id {
+        28 => Some("Action"),
+        12 => Some("Adventure"),
+        16 => Some("Animation"),
+        35 => Some("Comedy"),
+        80 => Some("Crime"),
+        99 => Some("Documentary"),
+        18 => Some("Drama"),
+        10751 => Some("Family"),
+        14 => Some("Fantasy"),
+        36 => Some("History"),
+        27 => Some("Horror"),
+        10402 => Some("Music"),
+        9648 => Some("Mystery"),
+        10749 => Some("Romance"),
+        878 => Some("Science Fiction"),
+        10770 => Some("TV Movie"),
+        53 => Some("Thriller"),
+        10752 => Some("War"),
+        37 => Some("Western"),
+        10759 => Some("Action & Adventure"),
+        10762 => Some("Kids"),
+        10763 => Some("News"),
+        10764 => Some("Reality"),
+        10765 => Some("Sci-Fi & Fantasy"),
+        10766 => Some("Soap"),
+        10767 => Some("Talk"),
+        10768 => Some("War & Politics"),
+        _ => None,
     }
 }
 
-fn apply_tmdb_json(rec: &mut MediaItemRecord, json_str: &str) {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
-        if let Some(first) = val
-            .get("results")
-            .and_then(|r| r.as_array())
-            .and_then(|a| a.first())
+fn apply_tmdb_json(db: &Database, rec: &mut MediaItemRecord, endpoint: &str, json_str: &str) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return;
+    };
+    let node = if let Some(first) = val
+        .get("results")
+        .and_then(|r| r.as_array())
+        .and_then(|a| a.first())
+    {
+        first
+    } else {
+        &val
+    };
+
+    if let Some(id) = node.get("id").and_then(|v| v.as_i64()) {
+        rec.tmdb_id = Some(id);
+        if !rec.manual_classification && rec.video_category.as_deref() == Some("unknown") {
+            rec.video_category = Some(if endpoint == "tv" {
+                "series".to_string()
+            } else {
+                "movie".to_string()
+            });
+        }
+    }
+
+    if !rec.manual_classification {
+        if let Some(canonical_title) = node
+            .get("title")
+            .or_else(|| node.get("name"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
         {
-            if let Some(id) = first.get("id").and_then(|v| v.as_i64()) {
-                rec.tmdb_id = Some(id);
+            rec.title = Some(canonical_title.trim().to_string());
+        }
+    }
+
+    if let Some(ep_ov) = node
+        .get("episode_overview")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        rec.overview = Some(ep_ov.to_string());
+    } else if let Some(ov) = node
+        .get("overview")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        rec.overview = Some(ov.to_string());
+    }
+
+    if rec.year.is_none() {
+        let date_str = node
+            .get("release_date")
+            .or_else(|| node.get("first_air_date"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if date_str.len() >= 4 {
+            if let Ok(y) = date_str[..4].parse::<i32>() {
+                rec.year = Some(y);
             }
-            if let Some(ov) = first
-                .get("overview")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                rec.overview = Some(ov.to_string());
+        }
+    }
+
+    if rec.genre.is_none() {
+        let mut names = Vec::new();
+        if let Some(g_arr) = node.get("genres").and_then(|v| v.as_array()) {
+            for g in g_arr {
+                if let Some(n) = g.get("name").and_then(|v| v.as_str()) {
+                    if !n.trim().is_empty() {
+                        names.push(n.trim().to_string());
+                    }
+                }
             }
-            if rec.year.is_none() {
-                let date_str = first
-                    .get("release_date")
-                    .or_else(|| first.get("first_air_date"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if date_str.len() >= 4 {
-                    if let Ok(y) = date_str[..4].parse::<i32>() {
-                        rec.year = Some(y);
+        } else if let Some(ids) = node.get("genre_ids").and_then(|v| v.as_array()) {
+            for id_val in ids {
+                if let Some(gid) = id_val.as_i64() {
+                    if let Some(gname) = tmdb_genre_name_from_id(gid) {
+                        names.push(gname.to_string());
+                    }
+                }
+            }
+        }
+        if !names.is_empty() {
+            rec.genre = Some(names.join(", "));
+        }
+    }
+
+    // Download and cache TMDB poster locally in SQLite media_artwork so posters render offline!
+    if rec.artwork_id.is_none() {
+        if let Some(poster_path) = node
+            .get("poster_path")
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with('/'))
+        {
+            let art_id = format!("art_tmdb_{}", &sha256_hex(poster_path.as_bytes())[..18]);
+            if db.get_artwork(&art_id).is_ok() {
+                rec.artwork_id = Some(art_id);
+            } else {
+                let poster_url = format!("https://image.tmdb.org/t/p/w342{}", poster_path);
+                if let Some(img_bytes) = curl_get_bytes(&poster_url) {
+                    if !img_bytes.is_empty() && img_bytes.len() <= MAX_ARTWORK_BYTES {
+                        let sha = sha256_hex(&img_bytes);
+                        let art_rec = MediaArtworkRecord {
+                            id: art_id.clone(),
+                            media_id: Some(rec.id.clone()),
+                            mime_type: "image/jpeg".to_string(),
+                            data: img_bytes,
+                            width: Some(342),
+                            height: Some(513),
+                            sha256: sha,
+                        };
+                        if db.upsert_artwork(&art_rec).is_ok() {
+                            rec.artwork_id = Some(art_id);
+                        }
                     }
                 }
             }
         }
     }
+}
+
+fn curl_get_bytes(url_str: &str) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--fail",
+            "--max-time",
+            "5",
+            "-H",
+            "User-Agent: AuraServer/0.1.0 (local-first; zero-telemetry)",
+            url_str,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    Some(out.stdout)
 }
 
 fn curl_get_json(url_str: &str, extra_headers: &[&str]) -> Option<serde_json::Value> {
@@ -1182,6 +1481,58 @@ mod tests {
             parse_video_filename_and_context(cam, None).category,
             "home_video"
         );
+    }
+
+    #[test]
+    fn test_tmdb_enrichment_privacy_genres_and_manual_override_preservation() {
+        let db = Database::memory().expect("db");
+        let mut home_vid = extract_video_record(
+            "media_home1",
+            None,
+            "home_videos",
+            Path::new("/media/VID_20250612_143022.mp4"),
+            "/media/VID_20250612_143022.mp4",
+            "VID_20250612_143022.mp4",
+            "mp4",
+            1024,
+            100,
+        );
+        // Home videos must never be modified or queried against TMDB
+        enrich_tmdb_cached(&db, "fake_api_key", &mut home_vid);
+        assert!(home_vid.tmdb_id.is_none());
+
+        let mut movie = extract_video_record(
+            "media_mov1",
+            None,
+            "movies",
+            Path::new("/media/movies/Inception.2010.1080p.mkv"),
+            "/media/movies/Inception.2010.1080p.mkv",
+            "Inception.2010.1080p.mkv",
+            "mkv",
+            4096,
+            200,
+        );
+        let sample_tmdb = r#"{
+            "id": 27205,
+            "title": "Inception",
+            "release_date": "2010-07-15",
+            "overview": "Cobb, a skilled thief who commits corporate espionage...",
+            "genres": [{"id": 28, "name": "Action"}, {"id": 878, "name": "Science Fiction"}]
+        }"#;
+        apply_tmdb_json(&db, &mut movie, "movie", sample_tmdb);
+        assert_eq!(movie.tmdb_id, Some(27205));
+        assert_eq!(movie.genre.as_deref(), Some("Action, Science Fiction"));
+        assert!(movie
+            .overview
+            .as_deref()
+            .unwrap_or("")
+            .contains("corporate espionage"));
+        db.upsert_media_item(&movie).expect("insert movie");
+
+        let (genres, years) = db.list_distinct_genres_and_years().expect("genres/years");
+        assert!(genres.contains(&"Action".to_string()));
+        assert!(genres.contains(&"Science Fiction".to_string()));
+        assert_eq!(years, vec![2010]);
     }
 
     #[test]

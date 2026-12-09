@@ -227,12 +227,13 @@ impl JarvisInstaller {
         );
 
         let mut cmd = tokio::process::Command::new(&brew_bin);
-        cmd.args(["install", "-y", "llama.cpp"])
+        cmd.args(["install", "llama.cpp"])
             .env("NONINTERACTIVE", "1")
             .env("CI", "1")
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
             .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
             .env("PATH", full_path)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);

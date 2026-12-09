@@ -6,22 +6,37 @@
   <title>AuraServer — Local-First Hub</title>
   <style>
     :root {
+      --bg-left: #062922;
+      --bg-mid: #072722;
+      --bg-right: #082922;
+      --canvas-top: #072722;
       --canvas-bottom: #0d0d0f;
-      --bg-left: #101216;
-      --bg-mid: #14171d;
-      --bg-right: #111318;
-      --card: #181b22;
-      --circle: rgba(255, 140, 0, 0.08);
+      --card: #322d2a;
+      --card-hi: #3a3430;
+      --nav: rgba(0, 0, 0, 0.22);
+      --glass: rgba(255, 255, 255, 0.07);
+      --glass-line: rgba(255, 255, 255, 0.09);
+      --pill: rgba(255, 255, 255, 0.07);
+      --pill-hover: rgba(255, 255, 255, 0.13);
+      --circle: rgba(255, 255, 255, 0.04);
+      --accent: #ff7a1a;
+      --brand: #ff8a33;
+      --on-accent: #ffffff;
+      --text: #ffffff;
+      --text-2: #b3aca6;
+      --green: #3ccf7a;
+      --red: #ff5a64;
+      --radius: 24px;
+      /* Mapped compatibility tokens */
       --card-bg: var(--card);
-      --card-border: rgba(255, 255, 255, 0.08);
-      --tile-bg: #1f232b;
-      --accent: #ff8c00;
-      --text-main: #f5f5f5;
-      --text-muted: #9aa0a6;
-      --status-active: #22c55e;
+      --card-border: var(--glass-line);
+      --tile-bg: var(--nav);
+      --text-main: var(--text);
+      --text-muted: var(--text-2);
+      --status-active: var(--green);
       --status-warn: #f59e0b;
-      --status-danger: #ef4444;
-      --sidebar-bg: #0d0e11;
+      --status-danger: var(--red);
+      --sidebar-bg: var(--card);
     }
 
     * {
@@ -45,10 +60,9 @@
     #setup-overlay, #login-overlay {
       position: fixed;
       inset: 0;
-      background-color: var(--bg-bottom);
-      background-image:
-        linear-gradient(180deg, transparent 0%, rgba(13, 13, 15, 0.45) 45%, var(--bg-bottom) 100%),
-        linear-gradient(90deg, var(--bg-top-left) 0%, var(--bg-top-center) 50%, var(--bg-top-right) 100%);
+      background: linear-gradient(180deg, rgba(13,13,15,0) 0%, rgba(13,13,15,.55) 45%, var(--canvas-bottom) 92%), linear-gradient(90deg, var(--bg-left) 0%, var(--bg-mid) 50%, var(--bg-right) 100%);
+      background-attachment: fixed;
+      background-color: var(--canvas-bottom);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -58,9 +72,9 @@
     }
 
     .wizard-card, .login-card {
-      background: var(--card-bg);
+      background: radial-gradient(circle 70px at calc(100% + 14px) -6px, var(--circle) 98%, transparent 100%), radial-gradient(circle 4px at calc(100% - 92px) 22px, rgba(255,138,61,.5) 96%, transparent 100%), radial-gradient(circle 3px at calc(100% - 34px) calc(100% - 18px), rgba(92,200,186,.45) 96%, transparent 100%), linear-gradient(165deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 38%), var(--card);
       border: 1px solid var(--card-border);
-      border-radius: 16px;
+      border-radius: var(--radius);
       padding: 32px;
       width: 480px;
       max-width: 95vw;
@@ -165,7 +179,7 @@
 
     .sidebar {
       width: 72px;
-      background: var(--sidebar-bg);
+      background: radial-gradient(circle 70px at calc(100% + 14px) -6px, var(--circle) 98%, transparent 100%), radial-gradient(circle 4px at calc(100% - 92px) 22px, rgba(255,138,61,.5) 96%, transparent 100%), radial-gradient(circle 3px at calc(100% - 34px) calc(100% - 18px), rgba(92,200,186,.45) 96%, transparent 100%), linear-gradient(165deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 38%), var(--card);
       border-right: 1px solid var(--card-border);
       display: flex;
       flex-direction: column;
@@ -243,6 +257,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      background: radial-gradient(circle 70px at calc(100% + 14px) -6px, var(--circle) 98%, transparent 100%), radial-gradient(circle 4px at calc(100% - 92px) 22px, rgba(255,138,61,.5) 96%, transparent 100%), radial-gradient(circle 3px at calc(100% - 34px) calc(100% - 18px), rgba(92,200,186,.45) 96%, transparent 100%), linear-gradient(165deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 38%), var(--card);
       border-bottom: 1px solid var(--card-border);
       flex-shrink: 0;
     }
@@ -320,29 +335,53 @@
 
     .poster-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
       gap: 16px;
       margin-top: 12px;
     }
     .poster-card {
-      background: var(--tile-bg);
+      background: radial-gradient(circle 70px at calc(100% + 14px) -6px, var(--circle) 98%, transparent 100%), radial-gradient(circle 4px at calc(100% - 92px) 22px, rgba(255,138,61,.5) 96%, transparent 100%), radial-gradient(circle 3px at calc(100% - 34px) calc(100% - 18px), rgba(92,200,186,.45) 96%, transparent 100%), linear-gradient(165deg, rgba(255,255,255,.05) 0%, rgba(255,255,255,0) 38%), var(--card);
       border: 1px solid var(--card-border);
-      border-radius: 10px;
+      border-radius: 14px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
       cursor: pointer;
-      transition: transform 0.2s, border-color 0.2s;
+      position: relative;
+      transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
     }
     .poster-card:hover {
       transform: translateY(-3px);
       border-color: var(--accent);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+    .poster-play-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: rgba(255, 122, 26, 0.92);
+      color: #fff;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      z-index: 2;
+    }
+    .poster-play-badge:hover {
+      background: var(--brand);
+      transform: scale(1.08);
     }
     .poster-img {
       width: 100%;
-      height: 190px;
+      height: 205px;
       object-fit: cover;
-      background: #0d0f11;
+      background: rgba(0, 0, 0, 0.35);
     }
     .poster-info {
       padding: 8px 10px;
@@ -1023,10 +1062,28 @@
               <button class="media-view-mode-btn" onclick="setMediaCategoryTab('unknown', this)">Needs Review</button>
             </div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <input type="text" id="media-search-input" placeholder="Search title, artist, album..." class="form-input" style="width:200px; padding:6px 10px; font-size:12px;" oninput="mediaPageOffset=0; fetchMedia()">
+              <input type="text" id="media-search-input" placeholder="Search title, artist, album, genre..." class="form-input" style="width:190px; padding:6px 10px; font-size:12px;" oninput="mediaPageOffset=0; fetchMedia()">
+              <select id="media-genre-filter" class="form-input" style="width:135px; padding:6px 10px; font-size:12px;" onchange="mediaPageOffset=0; fetchMedia()">
+                <option value="">All Genres</option>
+              </select>
+              <select id="media-year-filter" class="form-input" style="width:110px; padding:6px 10px; font-size:12px;" onchange="mediaPageOffset=0; fetchMedia()">
+                <option value="">All Years</option>
+              </select>
+              <select id="media-sort-select" class="form-input" style="width:140px; padding:6px 10px; font-size:12px;" onchange="mediaPageOffset=0; fetchMedia()">
+                <option value="title">Sort: Title A–Z</option>
+                <option value="recent">Sort: Recently Added</option>
+                <option value="year">Sort: Release Year</option>
+              </select>
               <button class="media-view-mode-btn active" id="btn-layout-grid" onclick="setMediaLayout('grid')" title="Grid View">Grid</button>
               <button class="media-view-mode-btn" id="btn-layout-table" onclick="setMediaLayout('table')" title="Table View">Table</button>
             </div>
+          </div>
+
+          <div id="media-scan-info" style="font-size:12px; color:var(--text-muted); margin-bottom:8px;"></div>
+
+          <div id="media-recent-section" style="margin-bottom:18px; display:none;">
+            <div style="font-size:13px; font-weight:600; color:var(--text-2); margin-bottom:8px;">Recently Added</div>
+            <div id="media-recent-grid" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap:12px;"></div>
           </div>
 
           <div id="media-grid-container" class="poster-grid"></div>
@@ -1052,6 +1109,45 @@
               <button class="action-btn" id="media-prev-btn" onclick="changeMediaPage(-1)">Previous</button>
               <button class="action-btn" id="media-next-btn" onclick="changeMediaPage(1)">Next</button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MEDIA DETAIL & GROUPING MODAL (Movie / TV Series -> Seasons -> Episodes / Artist -> Album -> Tracks) -->
+      <div id="media-detail-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.82); z-index:9400; align-items:center; justify-content:center; padding:18px;">
+        <div class="card" style="width:740px; max-width:96vw; max-height:88vh; overflow-y:auto;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:14px;">
+            <div style="display:flex; gap:16px; align-items:flex-start;">
+              <img id="md-poster" src="" alt="" style="width:120px; height:172px; border-radius:12px; object-fit:cover; background:var(--tile-bg); flex-shrink:0;" onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'120\' height=\'172\' viewBox=\'0 0 120 172\'><rect width=\'120\' height=\'172\' fill=\'%2324201e\'/><text x=\'50%\' y=\'50%\' fill=\'%23ff7a1a\' font-size=\'28\' text-anchor=\'middle\' dominant-baseline=\'middle\'>▶</text></svg>'">
+              <div>
+                <div style="font-size:19px; font-weight:700;" id="md-title">-</div>
+                <div style="font-size:12px; color:var(--accent); font-weight:600; margin-top:4px;" id="md-subtitle">-</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:4px;" id="md-badges">-</div>
+                <p style="font-size:13px; color:var(--text-main); line-height:1.45; margin-top:10px;" id="md-overview"></p>
+                <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;" id="md-primary-actions"></div>
+              </div>
+            </div>
+            <button type="button" class="action-btn" onclick="closeMediaDetailModal()">Close</button>
+          </div>
+          <div id="md-grouped-children" style="margin-top:10px;"></div>
+          <div id="md-classification-box" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--card-border); display:none;">
+            <div style="font-size:12px; font-weight:600; margin-bottom:8px;">Classification &amp; Metadata Override</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="md-edit-cat" class="form-input" style="width:140px; padding:6px 8px; font-size:12px;">
+                <option value="movie">Movie</option>
+                <option value="series">TV Series</option>
+                <option value="music_video">Music Video</option>
+                <option value="home_video">Home Video</option>
+                <option value="unknown">Needs Review</option>
+              </select>
+              <input type="text" id="md-edit-title" class="form-input" placeholder="Title override" style="width:170px; padding:6px 8px; font-size:12px;">
+              <input type="number" id="md-edit-year" class="form-input" placeholder="Year" style="width:85px; padding:6px 8px; font-size:12px;">
+              <input type="text" id="md-edit-genre" class="form-input" placeholder="Genre(s)" style="width:140px; padding:6px 8px; font-size:12px;">
+              <input type="number" id="md-edit-tmdb" class="form-input" placeholder="TMDB ID (optional)" style="width:125px; padding:6px 8px; font-size:12px;">
+              <button type="button" class="action-btn action-btn-primary" onclick="saveMediaDetailOverride(false)">Save</button>
+              <button type="button" class="action-btn" id="md-tmdb-match-btn" onclick="saveMediaDetailOverride(true)">Match TMDB</button>
+            </div>
+            <div id="md-override-msg" style="font-size:11px; color:var(--status-active); margin-top:6px;"></div>
           </div>
         </div>
       </div>
@@ -1580,6 +1676,10 @@
     let mediaCurrentCategory = '';
     let mediaCurrentKind = '';
     let mediaLayoutMode = 'grid';
+    let mediaCurrentItems = [];
+    let mediaSeriesMap = {};
+    let mediaAlbumsMap = {};
+    let activeModalMediaId = null;
 
     function setMediaCategoryTab(cat, btn) {
       document.querySelectorAll('#media-category-tabs button').forEach(b => b.classList.remove('active'));
@@ -1603,13 +1703,20 @@
       document.getElementById('media-table-container').style.display = mode === 'table' ? 'table' : 'none';
     }
 
+    function posterSvgFallbackUrl() {
+      return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='150' height='205' viewBox='0 0 150 205'><rect width='150' height='205' fill='%2324201e'/><text x='50%' y='50%' fill='%23ff7a1a' font-size='28' text-anchor='middle' dominant-baseline='middle'>▶</text></svg>";
+    }
+
     // 3. AURAMEDIA
     async function fetchMedia() {
       try {
         const q = document.getElementById('media-search-input').value;
+        const genre = document.getElementById('media-genre-filter')?.value || '';
+        const year = document.getElementById('media-year-filter')?.value || '';
+        const sort = document.getElementById('media-sort-select')?.value || 'title';
         const kind = mediaCurrentKind;
         const cat = mediaCurrentCategory;
-        const url = `/api/media/overview?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&category=${encodeURIComponent(cat)}&offset=${mediaPageOffset}&limit=${mediaPageLimit}`;
+        const url = `/api/media/overview?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&category=${encodeURIComponent(cat)}&genre=${encodeURIComponent(genre)}&year=${encodeURIComponent(year)}&sort=${encodeURIComponent(sort)}&offset=${mediaPageOffset}&limit=${mediaPageLimit}`;
 
         const res = await fetch(url);
         if (!res.ok) return;
@@ -1620,24 +1727,42 @@
           : libs.map(l => `${l.name}: ${l.root_path} (${l.available ? 'Online' : 'Offline — metadata preserved'})`).join(' • ');
         document.getElementById('media-libraries-summary').innerText = libSummary;
 
-        const items = data.page.items || [];
-        mediaTotalItems = data.page.total || 0;
-        const gridBox = document.getElementById('media-grid-container');
-        const tbody = document.getElementById('media-tracks-list');
+        // Populate Genre & Year filter dropdowns dynamically from library metadata
+        const genreSel = document.getElementById('media-genre-filter');
+        if (genreSel) {
+          const prevGenre = genreSel.value;
+          const genres = data.genres || [];
+          genreSel.innerHTML = '<option value="">All Genres</option>' +
+            genres.map(g => `<option value="${escHtml(g)}" ${g === prevGenre ? 'selected' : ''}>${escHtml(g)}</option>`).join('');
+        }
+        const yearSel = document.getElementById('media-year-filter');
+        if (yearSel) {
+          const prevYear = yearSel.value;
+          const years = data.years || [];
+          yearSel.innerHTML = '<option value="">All Years</option>' +
+            years.map(y => `<option value="${y}" ${String(y) === prevYear ? 'selected' : ''}>${y}</option>`).join('');
+        }
 
-        if (items.length === 0) {
-          gridBox.innerHTML = '<div style="grid-column: 1 / -1; color:var(--text-muted); padding:20px 0;">No matching media items indexed. Configure a server folder and click "Scan Libraries".</div>';
-          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted);">No matching media items indexed.</td></tr>';
-        } else {
-          gridBox.innerHTML = items.map(m => {
+        const items = data.page.items || [];
+        mediaCurrentItems = items;
+        mediaTotalItems = data.page.total || 0;
+
+        // Render Recently Added shelf when on All tab with no search filter active
+        const recentSec = document.getElementById('media-recent-section');
+        const recentGrid = document.getElementById('media-recent-grid');
+        const recentItems = data.recently_added || [];
+        if (recentSec && recentGrid && !kind && !cat && !q && !genre && !year && recentItems.length > 0 && mediaLayoutMode === 'grid') {
+          recentSec.style.display = 'block';
+          recentGrid.innerHTML = recentItems.slice(0, 6).map(m => {
             const displayTitle = m.title || m.file_name;
             const sub = m.media_type === 'audio'
-              ? escHtml(m.artist || 'Audio Track')
+              ? escHtml(m.artist || 'Music')
               : escHtml((m.video_category || 'video').replace('_',' ').toUpperCase() + (m.year ? ` • ${m.year}` : ''));
             const coverUrl = `/api/library/cover/${encodeURIComponent(m.id)}`;
             return `
-              <div class="poster-card" onclick="playMedia(${JSON.stringify(m.id).replace(/"/g,'&quot;')}, ${JSON.stringify(displayTitle).replace(/"/g,'&quot;')}, '${m.media_type}')">
-                <img src="${coverUrl}" alt="" class="poster-img" onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'140\' height=\'190\' viewBox=\'0 0 140 190\'><rect width=\'140\' height=\'190\' fill=\'%231a1d24\'/><text x=\'50%\' y=\'50%\' fill=\'%23ff8c00\' font-size=\'28\' text-anchor=\'middle\' dominant-baseline=\'middle\'>▶</text></svg>'">
+              <div class="poster-card" onclick="openMediaItemDetail(${JSON.stringify(m.id).replace(/"/g,'&quot;')})">
+                <button class="poster-play-badge" title="Play Direct" onclick="event.stopPropagation(); playMedia(${JSON.stringify(m.id).replace(/"/g,'&quot;')}, ${JSON.stringify(displayTitle).replace(/"/g,'&quot;')}, '${m.media_type}')">▶</button>
+                <img src="${coverUrl}" alt="" class="poster-img" style="height:175px;" onerror="this.src='${posterSvgFallbackUrl()}'">
                 <div class="poster-info">
                   <div class="poster-title">${escHtml(displayTitle)}</div>
                   <div class="poster-sub">${sub}</div>
@@ -1645,6 +1770,114 @@
               </div>
             `;
           }).join('');
+        } else if (recentSec) {
+          recentSec.style.display = 'none';
+        }
+
+        const gridBox = document.getElementById('media-grid-container');
+        const tbody = document.getElementById('media-tracks-list');
+        mediaSeriesMap = {};
+        mediaAlbumsMap = {};
+
+        if (items.length === 0) {
+          gridBox.innerHTML = '<div style="grid-column: 1 / -1; color:var(--text-muted); padding:20px 0;">No matching media items indexed. Configure a server folder and click "Scan Libraries".</div>';
+          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted);">No matching media items indexed.</td></tr>';
+        } else {
+          // 1. TV Shows Tab: Group by Series -> Season -> Episode
+          if (cat === 'series') {
+            items.forEach(m => {
+              const showTitle = (m.title || m.file_name).trim();
+              const key = showTitle.toLowerCase();
+              if (!mediaSeriesMap[key]) {
+                mediaSeriesMap[key] = {
+                  key,
+                  title: showTitle,
+                  year: m.year,
+                  genre: m.genre,
+                  overview: m.overview,
+                  coverId: m.id,
+                  episodes: []
+                };
+              }
+              mediaSeriesMap[key].episodes.push(m);
+            });
+            const seriesList = Object.values(mediaSeriesMap);
+            gridBox.innerHTML = seriesList.map(s => {
+              const seasons = new Set(s.episodes.map(e => e.season || 1)).size;
+              const sub = `${seasons} Season${seasons === 1 ? '' : 's'} • ${s.episodes.length} Episode${s.episodes.length === 1 ? '' : 's'}`;
+              const firstEp = s.episodes[0];
+              const coverUrl = `/api/library/cover/${encodeURIComponent(s.coverId)}`;
+              return `
+                <div class="poster-card" onclick="openSeriesDetail(${JSON.stringify(s.key).replace(/"/g,'&quot;')})">
+                  <button class="poster-play-badge" title="Play S01E01" onclick="event.stopPropagation(); playMedia(${JSON.stringify(firstEp.id).replace(/"/g,'&quot;')}, ${JSON.stringify(s.title).replace(/"/g,'&quot;')}, 'video')">▶</button>
+                  <img src="${coverUrl}" alt="" class="poster-img" onerror="this.src='${posterSvgFallbackUrl()}'">
+                  <div class="poster-info">
+                    <div class="poster-title">${escHtml(s.title)}</div>
+                    <div class="poster-sub">${escHtml(sub)}</div>
+                    ${s.genre ? `<div class="poster-sub" style="color:var(--accent);">${escHtml(s.genre)}</div>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('');
+          }
+          // 2. Music Tab: Group by Artist -> Album -> Track
+          else if (kind === 'audio') {
+            items.forEach(m => {
+              const artist = (m.album_artist || m.artist || 'Unknown Artist').trim();
+              const album = (m.album || 'Singles').trim();
+              const key = `${artist.toLowerCase()}::${album.toLowerCase()}`;
+              if (!mediaAlbumsMap[key]) {
+                mediaAlbumsMap[key] = {
+                  key,
+                  artist,
+                  album,
+                  year: m.year,
+                  genre: m.genre,
+                  coverId: m.id,
+                  tracks: []
+                };
+              }
+              mediaAlbumsMap[key].tracks.push(m);
+            });
+            const albumList = Object.values(mediaAlbumsMap);
+            gridBox.innerHTML = albumList.map(a => {
+              const firstTrack = a.tracks[0];
+              const coverUrl = `/api/library/cover/${encodeURIComponent(a.coverId)}`;
+              const sub = `${a.artist} • ${a.tracks.length} track${a.tracks.length === 1 ? '' : 's'}`;
+              return `
+                <div class="poster-card" onclick="openAlbumDetail(${JSON.stringify(a.key).replace(/"/g,'&quot;')})">
+                  <button class="poster-play-badge" title="Play Album" onclick="event.stopPropagation(); playMedia(${JSON.stringify(firstTrack.id).replace(/"/g,'&quot;')}, ${JSON.stringify(firstTrack.title || firstTrack.file_name).replace(/"/g,'&quot;')}, 'audio')">▶</button>
+                  <img src="${coverUrl}" alt="" class="poster-img" onerror="this.src='${posterSvgFallbackUrl()}'">
+                  <div class="poster-info">
+                    <div class="poster-title">${escHtml(a.album)}</div>
+                    <div class="poster-sub">${escHtml(sub)}</div>
+                    ${a.genre ? `<div class="poster-sub" style="color:var(--accent);">${escHtml(a.genre)}</div>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('');
+          }
+          // 3. Movies, Music Videos, Home Videos, Needs Review, and All Tab
+          else {
+            gridBox.innerHTML = items.map(m => {
+              const displayTitle = m.title || m.file_name;
+              const sub = m.media_type === 'audio'
+                ? escHtml((m.artist || 'Audio') + (m.album ? ` • ${m.album}` : ''))
+                : escHtml((m.video_category || 'video').replace('_',' ').toUpperCase() + (m.year ? ` • ${m.year}` : ''));
+              const coverUrl = `/api/library/cover/${encodeURIComponent(m.id)}`;
+              return `
+                <div class="poster-card" onclick="openMediaItemDetail(${JSON.stringify(m.id).replace(/"/g,'&quot;')})">
+                  <button class="poster-play-badge" title="Play Direct" onclick="event.stopPropagation(); playMedia(${JSON.stringify(m.id).replace(/"/g,'&quot;')}, ${JSON.stringify(displayTitle).replace(/"/g,'&quot;')}, '${m.media_type}')">▶</button>
+                  <img src="${coverUrl}" alt="" class="poster-img" onerror="this.src='${posterSvgFallbackUrl()}'">
+                  <div class="poster-info">
+                    <div class="poster-title">${escHtml(displayTitle)}</div>
+                    <div class="poster-sub">${sub}</div>
+                    ${m.genre ? `<div class="poster-sub" style="color:var(--accent);">${escHtml(m.genre)}</div>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('');
+          }
 
           tbody.innerHTML = items.map(m => {
             const displayTitle = m.title || m.file_name;
@@ -1661,15 +1894,15 @@
                    <option value="unknown" ${m.video_category==='unknown'?'selected':''}>Needs Review</option>
                  </select>`;
             const details = m.media_type === 'audio'
-              ? escHtml(m.album || '-')
-              : escHtml((m.height ? `${m.height}p` : '') + epTag);
+              ? escHtml((m.album || '-') + (m.genre ? ` • ${m.genre}` : ''))
+              : escHtml((m.height ? `${m.height}p` : '') + epTag + (m.genre ? ` • ${m.genre}` : ''));
             const fmt = escHtml((m.codec || m.extension || '').toUpperCase() + (m.bitrate_kbps ? ` • ${m.bitrate_kbps} kbps` : ''));
             const sizeMb = (m.size_bytes / (1024 * 1024)).toFixed(2) + ' MB';
 
             return `
               <tr>
-                <td><img src="/api/library/cover/${encodeURIComponent(m.id)}" alt="" style="width:34px; height:34px; border-radius:6px; object-fit:cover; background:var(--tile-bg);"></td>
-                <td style="font-weight:600;">${escHtml(displayTitle)}${escHtml(yearTag)}${availBadge}</td>
+                <td><img src="/api/library/cover/${encodeURIComponent(m.id)}" alt="" style="width:34px; height:34px; border-radius:6px; object-fit:cover; background:var(--tile-bg);" onerror="this.src='${posterSvgFallbackUrl()}'"></td>
+                <td style="font-weight:600; cursor:pointer;" onclick="openMediaItemDetail(${JSON.stringify(m.id).replace(/"/g,'&quot;')})">${escHtml(displayTitle)}${escHtml(yearTag)}${availBadge}</td>
                 <td>${secondary}</td>
                 <td style="color:var(--text-muted);">${details || '-'}</td>
                 <td class="mono" style="font-size:11px; color:var(--accent);">${fmt}</td>
@@ -1688,6 +1921,186 @@
       } catch (_) {}
     }
 
+    function closeMediaDetailModal() {
+      document.getElementById('media-detail-modal').style.display = 'none';
+      activeModalMediaId = null;
+    }
+
+    function openMediaItemDetail(id) {
+      const m = mediaCurrentItems.find(x => x.id === id);
+      if (!m) return;
+      if (m.media_type === 'video' && m.video_category === 'series') {
+        const key = (m.title || m.file_name).trim().toLowerCase();
+        if (mediaSeriesMap[key]) {
+          openSeriesDetail(key);
+          return;
+        }
+      }
+      if (m.media_type === 'audio' && m.album) {
+        const artist = (m.album_artist || m.artist || 'Unknown Artist').trim();
+        const key = `${artist.toLowerCase()}::${m.album.trim().toLowerCase()}`;
+        if (mediaAlbumsMap[key]) {
+          openAlbumDetail(key);
+          return;
+        }
+      }
+
+      activeModalMediaId = m.id;
+      const displayTitle = m.title || m.file_name;
+      document.getElementById('md-poster').src = `/api/library/cover/${encodeURIComponent(m.id)}`;
+      document.getElementById('md-title').innerText = displayTitle;
+      document.getElementById('md-subtitle').innerText = m.media_type === 'audio'
+        ? (m.artist || 'Unknown Artist') + (m.album ? ` — ${m.album}` : '')
+        : ((m.video_category || 'video').replace('_',' ').toUpperCase() + (m.year ? ` (${m.year})` : ''));
+      const sizeMb = (m.size_bytes / (1024 * 1024)).toFixed(2) + ' MB';
+      const resTag = m.height ? ` • ${m.height}p` : '';
+      const genreTag = m.genre ? ` • ${m.genre}` : '';
+      const tmdbTag = m.tmdb_id ? ` • TMDB #${m.tmdb_id}` : '';
+      document.getElementById('md-badges').innerText = `${(m.codec || m.extension || '').toUpperCase()}${resTag} • ${sizeMb}${genreTag}${tmdbTag}`;
+      document.getElementById('md-overview').innerText = m.overview || `Local file: ${m.file_name}`;
+      document.getElementById('md-primary-actions').innerHTML = `
+        <button class="action-btn action-btn-primary" onclick="closeMediaDetailModal(); playMedia(${JSON.stringify(m.id).replace(/"/g,'&quot;')}, ${JSON.stringify(displayTitle).replace(/"/g,'&quot;')}, '${m.media_type}')">▶ Play Now</button>
+      `;
+      document.getElementById('md-grouped-children').innerHTML = '';
+
+      const cbox = document.getElementById('md-classification-box');
+      if (m.media_type === 'video') {
+        cbox.style.display = 'block';
+        document.getElementById('md-edit-cat').value = m.video_category || 'unknown';
+        document.getElementById('md-edit-title').value = m.title || '';
+        document.getElementById('md-edit-year').value = m.year || '';
+        document.getElementById('md-edit-genre').value = m.genre || '';
+        document.getElementById('md-edit-tmdb').value = m.tmdb_id || '';
+        document.getElementById('md-override-msg').innerText = '';
+        document.getElementById('md-tmdb-match-btn').style.display = (m.video_category === 'home_video') ? 'none' : 'inline-block';
+      } else {
+        cbox.style.display = 'none';
+      }
+      document.getElementById('media-detail-modal').style.display = 'flex';
+    }
+
+    function openSeriesDetail(seriesKey) {
+      const s = mediaSeriesMap[seriesKey];
+      if (!s || !s.episodes.length) return;
+      const firstEp = s.episodes[0];
+      activeModalMediaId = firstEp.id;
+
+      document.getElementById('md-poster').src = `/api/library/cover/${encodeURIComponent(s.coverId)}`;
+      document.getElementById('md-title').innerText = s.title;
+      document.getElementById('md-subtitle').innerText = `TV Series${s.year ? ` (${s.year})` : ''}${s.genre ? ` • ${s.genre}` : ''}`;
+
+      // Group episodes by Season -> Episode
+      const seasonsObj = {};
+      s.episodes.forEach(ep => {
+        const sn = ep.season || 1;
+        if (!seasonsObj[sn]) seasonsObj[sn] = [];
+        seasonsObj[sn].push(ep);
+      });
+      const seasonNums = Object.keys(seasonsObj).map(Number).sort((a, b) => a - b);
+      document.getElementById('md-badges').innerText = `${seasonNums.length} Season${seasonNums.length === 1 ? '' : 's'} • ${s.episodes.length} Episode${s.episodes.length === 1 ? '' : 's'}`;
+      document.getElementById('md-overview').innerText = s.overview || 'Grouped local TV series library.';
+      document.getElementById('md-primary-actions').innerHTML = `
+        <button class="action-btn action-btn-primary" onclick="closeMediaDetailModal(); playMedia(${JSON.stringify(firstEp.id).replace(/"/g,'&quot;')}, ${JSON.stringify(s.title + ' S01E01').replace(/"/g,'&quot;')}, 'video')">▶ Play First Episode</button>
+      `;
+
+      document.getElementById('md-grouped-children').innerHTML = seasonNums.map(sn => {
+        const eps = seasonsObj[sn].slice().sort((a, b) => (a.episode || 0) - (b.episode || 0));
+        const epRows = eps.map(ep => {
+          const epCode = `S${String(sn).padStart(2,'0')}E${String(ep.episode || 1).padStart(2,'0')}`;
+          const label = `${epCode} — ${ep.file_name}`;
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:var(--tile-bg); border:1px solid var(--card-border); border-radius:8px; margin-bottom:6px;">
+              <div>
+                <div style="font-weight:600; font-size:12px;">${escHtml(epCode)} <span style="color:var(--text-muted); font-weight:400;">${escHtml(ep.file_name)}</span></div>
+                ${ep.overview ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escHtml(ep.overview)}</div>` : ''}
+              </div>
+              <button class="action-btn action-btn-primary" style="padding:4px 10px;" onclick="closeMediaDetailModal(); playMedia(${JSON.stringify(ep.id).replace(/"/g,'&quot;')}, ${JSON.stringify(label).replace(/"/g,'&quot;')}, 'video')">▶ Play</button>
+            </div>
+          `;
+        }).join('');
+        return `
+          <div style="margin-top:10px;">
+            <div style="font-size:13px; font-weight:700; color:var(--accent); margin-bottom:6px;">Season ${sn} (${eps.length} episode${eps.length === 1 ? '' : 's'})</div>
+            ${epRows}
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('md-classification-box').style.display = 'block';
+      document.getElementById('md-edit-cat').value = 'series';
+      document.getElementById('md-edit-title').value = s.title || '';
+      document.getElementById('md-edit-year').value = s.year || '';
+      document.getElementById('md-edit-genre').value = s.genre || '';
+      document.getElementById('md-edit-tmdb').value = firstEp.tmdb_id || '';
+      document.getElementById('md-override-msg').innerText = '';
+      document.getElementById('media-detail-modal').style.display = 'flex';
+    }
+
+    function openAlbumDetail(albumKey) {
+      const a = mediaAlbumsMap[albumKey];
+      if (!a || !a.tracks.length) return;
+      const firstTrack = a.tracks[0];
+      activeModalMediaId = firstTrack.id;
+
+      document.getElementById('md-poster').src = `/api/library/cover/${encodeURIComponent(a.coverId)}`;
+      document.getElementById('md-title').innerText = a.album;
+      document.getElementById('md-subtitle').innerText = `${a.artist}${a.year ? ` (${a.year})` : ''}`;
+      document.getElementById('md-badges').innerText = `${a.tracks.length} Track${a.tracks.length === 1 ? '' : 's'}${a.genre ? ` • ${a.genre}` : ''}`;
+      document.getElementById('md-overview').innerText = `Artist: ${a.artist} • Album: ${a.album}`;
+      document.getElementById('md-primary-actions').innerHTML = `
+        <button class="action-btn action-btn-primary" onclick="closeMediaDetailModal(); playMedia(${JSON.stringify(firstTrack.id).replace(/"/g,'&quot;')}, ${JSON.stringify(firstTrack.title || firstTrack.file_name).replace(/"/g,'&quot;')}, 'audio')">▶ Play Album</button>
+      `;
+
+      const sortedTracks = a.tracks.slice().sort((x, y) => (x.track_number || 999) - (y.track_number || 999));
+      document.getElementById('md-grouped-children').innerHTML = sortedTracks.map((t, idx) => {
+        const num = t.track_number || (idx + 1);
+        const tTitle = t.title || t.file_name;
+        const dur = t.duration_ms ? `${Math.floor(t.duration_ms / 60000)}:${String(Math.floor((t.duration_ms % 60000) / 1000)).padStart(2,'0')}` : '';
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:var(--tile-bg); border:1px solid var(--card-border); border-radius:8px; margin-bottom:6px;">
+            <div>
+              <span class="mono" style="color:var(--accent); font-size:12px; margin-right:8px;">${String(num).padStart(2,'0')}</span>
+              <strong style="font-size:12px;">${escHtml(tTitle)}</strong>
+              <span style="color:var(--text-muted); font-size:11px; margin-left:8px;">${escHtml((t.codec || t.extension || '').toUpperCase())} ${dur ? '• ' + dur : ''}</span>
+            </div>
+            <button class="action-btn action-btn-primary" style="padding:4px 10px;" onclick="closeMediaDetailModal(); playMedia(${JSON.stringify(t.id).replace(/"/g,'&quot;')}, ${JSON.stringify(tTitle).replace(/"/g,'&quot;')}, 'audio')">▶ Play</button>
+          </div>
+        `;
+      }).join('');
+      document.getElementById('md-classification-box').style.display = 'none';
+      document.getElementById('media-detail-modal').style.display = 'flex';
+    }
+
+    async function saveMediaDetailOverride(refreshTmdb) {
+      if (!activeModalMediaId) return;
+      const cat = document.getElementById('md-edit-cat').value;
+      const title = document.getElementById('md-edit-title').value.trim() || null;
+      const yearVal = parseInt(document.getElementById('md-edit-year').value, 10);
+      const genre = document.getElementById('md-edit-genre').value.trim() || null;
+      const tmdbVal = parseInt(document.getElementById('md-edit-tmdb').value, 10);
+      const msgEl = document.getElementById('md-override-msg');
+      msgEl.innerText = refreshTmdb ? 'Matching TMDB & caching poster...' : 'Saving override...';
+
+      const res = await fetch(`/api/media/${encodeURIComponent(activeModalMediaId)}/classify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          video_category: cat,
+          title,
+          year: isNaN(yearVal) ? null : yearVal,
+          genre,
+          tmdb_id: isNaN(tmdbVal) ? null : tmdbVal,
+          refresh_tmdb: !!refreshTmdb
+        })
+      });
+      if (res.ok) {
+        msgEl.innerText = 'Saved & preserved manual classification.';
+        await fetchMedia();
+      } else {
+        msgEl.innerText = 'Failed to update metadata.';
+      }
+    }
+
     function changeMediaPage(delta) {
       const next = mediaPageOffset + delta * mediaPageLimit;
       if (next < 0 || (next >= mediaTotalItems && mediaTotalItems > 0)) return;
@@ -1699,8 +2112,9 @@
       await fetch(`/api/media/${encodeURIComponent(id)}/classify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ video_category })
+        body: JSON.stringify({ video_category, refresh_tmdb: video_category === 'movie' || video_category === 'series' })
       });
+      fetchMedia();
     }
 
     function playMedia(id, title, mediaType) {

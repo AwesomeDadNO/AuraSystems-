@@ -83,6 +83,13 @@ pub async fn get_settings(
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
 
+    let auth_rt = state.jarvis.authoritative_runtime_status();
+    let jcfg = state.db.get_jarvis_config().ok();
+    let jarvis_enabled = jcfg
+        .as_ref()
+        .map(|c| c.enabled)
+        .unwrap_or(cfg.jarvis_enabled);
+
     Ok(Json(ServerSettingsResponse {
         server_id: cfg.server_id,
         server_name: cfg.server_name,
@@ -90,12 +97,8 @@ pub async fn get_settings(
         https_port: state.https_port,
         telemetry_enabled: false,
         local_only_mode: true,
-        jarvis_enabled: cfg.jarvis_enabled,
-        jarvis_runtime_state: if cfg.jarvis_enabled {
-            "Not installed".to_string()
-        } else {
-            "Disabled".to_string()
-        },
+        jarvis_enabled,
+        jarvis_runtime_state: auth_rt.display_state,
         musicbrainz_enabled: cfg.musicbrainz_enabled,
         tmdb_enabled: cfg.tmdb_enabled && has_tmdb,
         has_tmdb_key: has_tmdb,
@@ -131,6 +134,31 @@ pub async fn update_settings(
     }
     if let Some(j) = payload.jarvis_enabled {
         cfg.jarvis_enabled = j;
+        if let Ok(mut jcfg) = state.db.get_jarvis_config() {
+            jcfg.enabled = j;
+            if j && jcfg.active_model_id.is_none() {
+                if let Ok(models) = aura_jarvis::ensure_catalog_seeded_with_dir(
+                    &state.db,
+                    Some(&state.jarvis.models_dir),
+                ) {
+                    if let Some(m) = models.iter().find(|m| m.verified) {
+                        jcfg.active_model_id = Some(m.id.clone());
+                    }
+                }
+            }
+            let _ = state.db.update_jarvis_config(&jcfg);
+            if let Ok(models) = aura_jarvis::ensure_catalog_seeded_with_dir(
+                &state.db,
+                Some(&state.jarvis.models_dir),
+            ) {
+                aura_jarvis::JarvisService::apply_runtime_from_config(
+                    &state.jarvis.runtime,
+                    &jcfg,
+                    &models,
+                    Some(&state.jarvis.models_dir),
+                );
+            }
+        }
     }
     if let Some(mb) = payload.musicbrainz_enabled {
         cfg.musicbrainz_enabled = mb;

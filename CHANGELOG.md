@@ -11,7 +11,8 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
 
 ### Added
 
-- **Global Aura Design System Background Gradients (`aura-web`, `index.html`):** Applied official radial card spotlight gradients and global canvas bottom gradients across all dashboard panels.
+- **TMDB Metadata Enrichment, Poster Caching & Grouped Media Browsing (`aura-media`, `aura-db`, `aura-web`):** Added automatic TMDB search/detail matching, genre extraction, local SQLite poster caching (`media_artwork`), Genre/Year/Sort filters, `Recently Added` section, TV Series -> Season -> Episode grouping, Music Artist -> Album -> Track grouping, and Detail/Metadata Override modals (`POST /api/media/:id/classify`) while preserving privacy for `home_video` files.
+- **Global Aura Design System Original Color Tokens & Gradients (`aura-web`, `index.html`, `DESIGN_SYSTEM.md`):** Applied exact original Aura CSS palette tokens (`--bg-left: #062922`, `--bg-mid: #072722`, `--bg-right: #082922`, `--canvas-bottom: #0d0d0f`, `--card: #322d2a`, `--card-hi: #3a3430`, `--accent: #ff7a1a`) and radial card spotlight gradients across cards, sidebar navigation, headers, and modals.
 
 - **Plex/Jellyfin Media Poster Grid & Category Tabs (`aura-web`, `index.html`):** Added responsive poster grid UI, category tabs (Movies, TV Shows, Music, Music Videos, Home Videos, Needs Review), Grid/Table layout toggles, artwork fallback rendering, and one-click playback streaming.
 
@@ -52,6 +53,8 @@ See the repository-wide changelog at [../CHANGELOG.md](../CHANGELOG.md) and curr
   - **Verification status:** Verified via workspace suites and isolated live HTTPS `curl` E2E test.
 
 ### Fixed
+
+- **Authoritative Jarvis Runtime Status & Restart Persistence (`aura-jarvis`, `aura-guard`, `aura-web`):** Unified Jarvis runtime reporting (`ready`, `loading`, `installed`, `stopped`, `disabled`, `failed`, `not_installed`) across `/api/guard/status`, `/api/health`, `/api/settings`, and `/api/v1/jarvis/status`, synchronized `server_config.jarvis_enabled` with `jarvis_config.enabled`, auto-restored verified GGUF models on server restart, and removed invalid `-y` flag from `brew install llama.cpp`.
 
 - **Jarvis Loading State Polish & Tailscale Mode B State Isolation (`aura-jarvis`, `aura-connect`):**
   - **What:** Clean transition to `"ready"` phase upon model verification completion and isolated `--state` storage path for Mode B managed nodes.

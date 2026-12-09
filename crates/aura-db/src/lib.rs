@@ -1536,14 +1536,14 @@ impl Database {
                 size_bytes = excluded.size_bytes,
                 modified_at = excluded.modified_at,
                 available = excluded.available,
-                title = COALESCE(excluded.title, media_items.title),
+                title = CASE WHEN media_items.manual_classification = 1 THEN COALESCE(media_items.title, excluded.title) ELSE COALESCE(excluded.title, media_items.title) END,
                 artist = COALESCE(excluded.artist, media_items.artist),
                 album_artist = COALESCE(excluded.album_artist, media_items.album_artist),
                 album = COALESCE(excluded.album, media_items.album),
                 track_number = COALESCE(excluded.track_number, media_items.track_number),
                 disc_number = COALESCE(excluded.disc_number, media_items.disc_number),
-                year = COALESCE(excluded.year, media_items.year),
-                genre = COALESCE(excluded.genre, media_items.genre),
+                year = CASE WHEN media_items.manual_classification = 1 THEN COALESCE(media_items.year, excluded.year) ELSE COALESCE(excluded.year, media_items.year) END,
+                genre = CASE WHEN media_items.manual_classification = 1 THEN COALESCE(media_items.genre, excluded.genre) ELSE COALESCE(excluded.genre, media_items.genre) END,
                 duration_ms = COALESCE(excluded.duration_ms, media_items.duration_ms),
                 bitrate_kbps = COALESCE(excluded.bitrate_kbps, media_items.bitrate_kbps),
                 sample_rate_hz = COALESCE(excluded.sample_rate_hz, media_items.sample_rate_hz),
@@ -1605,6 +1605,44 @@ impl Database {
         let updated = conn.execute(
             "UPDATE media_items SET video_category = ?1, manual_classification = 1 WHERE id = ?2",
             params![video_category, id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_media_metadata_override(
+        &self,
+        id: &str,
+        video_category: &str,
+        title: Option<&str>,
+        year: Option<i32>,
+        genre: Option<&str>,
+        overview: Option<&str>,
+        tmdb_id: Option<i64>,
+        artwork_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE media_items SET
+                video_category = ?1,
+                title = COALESCE(?2, title),
+                year = COALESCE(?3, year),
+                genre = COALESCE(?4, genre),
+                overview = COALESCE(?5, overview),
+                tmdb_id = COALESCE(?6, tmdb_id),
+                artwork_id = COALESCE(?7, artwork_id),
+                manual_classification = 1
+             WHERE id = ?8",
+            params![
+                video_category,
+                title.filter(|s| !s.trim().is_empty()),
+                year,
+                genre.filter(|s| !s.trim().is_empty()),
+                overview.filter(|s| !s.trim().is_empty()),
+                tmdb_id,
+                artwork_id,
+                id
+            ],
         )?;
         Ok(updated > 0)
     }
@@ -1673,6 +1711,32 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> Result<MediaPage, DbError> {
+        self.query_media_page_filtered(
+            query,
+            media_type,
+            video_category,
+            None,
+            None,
+            None,
+            only_available,
+            offset,
+            limit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_media_page_filtered(
+        &self,
+        query: Option<&str>,
+        media_type: Option<&str>,
+        video_category: Option<&str>,
+        genre: Option<&str>,
+        year: Option<i32>,
+        sort: Option<&str>,
+        only_available: bool,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MediaPage, DbError> {
         let bounded_limit = limit.clamp(1, 500);
         let conn = self.lock_conn()?;
 
@@ -1687,15 +1751,27 @@ impl Database {
             params_vec.push(Box::new(mt.to_string()));
         }
         if let Some(vc) = video_category.map(str::trim).filter(|s| !s.is_empty()) {
-            where_sql.push_str(" AND video_category = ?");
-            params_vec.push(Box::new(vc.to_string()));
+            if vc == "unknown" {
+                where_sql.push_str(" AND (video_category = 'unknown' OR (media_type = 'video' AND video_category IS NULL))");
+            } else {
+                where_sql.push_str(" AND video_category = ?");
+                params_vec.push(Box::new(vc.to_string()));
+            }
+        }
+        if let Some(g) = genre.map(str::trim).filter(|s| !s.is_empty()) {
+            where_sql.push_str(" AND genre LIKE ?");
+            params_vec.push(Box::new(format!("%{}%", g)));
+        }
+        if let Some(y) = year {
+            where_sql.push_str(" AND year = ?");
+            params_vec.push(Box::new(y));
         }
         if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
             where_sql.push_str(
-                " AND (file_name LIKE ? OR title LIKE ? OR artist LIKE ? OR album LIKE ? OR genre LIKE ?)",
+                " AND (file_name LIKE ? OR title LIKE ? OR artist LIKE ? OR album LIKE ? OR genre LIKE ? OR overview LIKE ?)",
             );
             let pattern = format!("%{}%", q);
-            for _ in 0..5 {
+            for _ in 0..6 {
                 params_vec.push(Box::new(pattern.clone()));
             }
         }
@@ -1704,10 +1780,17 @@ impl Database {
         let count_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
         let total: i64 = conn.query_row(&count_sql, count_refs.as_slice(), |r| r.get(0))?;
 
+        let order_sql = match sort.unwrap_or("title") {
+            "recent" => "modified_at DESC, COALESCE(title, file_name) ASC",
+            "year" => "COALESCE(year, 0) DESC, COALESCE(title, file_name) ASC",
+            _ => "COALESCE(title, file_name) ASC, COALESCE(season, 0) ASC, COALESCE(episode, 0) ASC, COALESCE(track_number, 0) ASC",
+        };
+
         let list_sql = format!(
-            "SELECT {} FROM media_items{} ORDER BY COALESCE(title, file_name) ASC LIMIT ? OFFSET ?",
+            "SELECT {} FROM media_items{} ORDER BY {} LIMIT ? OFFSET ?",
             Self::MEDIA_SELECT_COLS,
-            where_sql
+            where_sql,
+            order_sql
         );
         params_vec.push(Box::new(bounded_limit as i64));
         params_vec.push(Box::new(offset as i64));
@@ -1723,6 +1806,58 @@ impl Database {
             offset,
             limit: bounded_limit,
         })
+    }
+
+    pub fn list_distinct_genres_and_years(&self) -> Result<(Vec<String>, Vec<i32>), DbError> {
+        let conn = self.lock_conn()?;
+        let mut g_stmt = conn.prepare(
+            "SELECT DISTINCT genre FROM media_items WHERE genre IS NOT NULL AND TRIM(genre) != ''",
+        )?;
+        let raw_genres: Vec<String> = g_stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .collect();
+        let mut genre_set = std::collections::BTreeSet::new();
+        for g in raw_genres {
+            for part in g.split([',', '/', ';']) {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    genre_set.insert(trimmed.to_string());
+                }
+            }
+        }
+        let mut y_stmt = conn.prepare(
+            "SELECT DISTINCT year FROM media_items WHERE year IS NOT NULL ORDER BY year DESC",
+        )?;
+        let years: Vec<i32> = y_stmt
+            .query_map([], |r| r.get::<_, i32>(0))?
+            .filter_map(Result::ok)
+            .collect();
+        Ok((genre_set.into_iter().collect(), years))
+    }
+
+    pub fn category_counts(&self) -> Result<std::collections::BTreeMap<String, usize>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut out = std::collections::BTreeMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT media_type, COALESCE(video_category, 'unknown'), COUNT(*) FROM media_items GROUP BY media_type, COALESCE(video_category, 'unknown')",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            let key = if row.0 == "audio" {
+                "audio".to_string()
+            } else {
+                row.1
+            };
+            *out.entry(key).or_insert(0) += row.2.max(0) as usize;
+        }
+        Ok(out)
     }
 
     pub fn list_media_items(

@@ -124,7 +124,15 @@ pub async fn update_jarvis_config(
     }
 
     state.db.update_jarvis_config(&cfg)?;
-    let models = ensure_catalog_seeded(&state.db).map_err(map_jarvis_err)?;
+    if let Ok(mut scfg) = state.db.get_server_config() {
+        if scfg.jarvis_enabled != cfg.enabled {
+            scfg.jarvis_enabled = cfg.enabled;
+            let _ = state.db.update_server_config(&scfg);
+        }
+    }
+    let models =
+        aura_jarvis::ensure_catalog_seeded_with_dir(&state.db, Some(&state.jarvis.models_dir))
+            .map_err(map_jarvis_err)?;
     JarvisService::apply_runtime_from_config(
         &state.jarvis.runtime,
         &cfg,
@@ -188,7 +196,13 @@ pub async fn verify_jarvis_model_handler(
         cfg.active_model_id = Some(verified.id.clone());
         cfg.enabled = true;
         let _ = state.db.update_jarvis_config(&cfg);
-        if let Ok(models) = ensure_catalog_seeded(&state.db) {
+        if let Ok(mut scfg) = state.db.get_server_config() {
+            scfg.jarvis_enabled = true;
+            let _ = state.db.update_server_config(&scfg);
+        }
+        if let Ok(models) =
+            aura_jarvis::ensure_catalog_seeded_with_dir(&state.db, Some(&state.jarvis.models_dir))
+        {
             JarvisService::apply_runtime_from_config(
                 &state.jarvis.runtime,
                 &cfg,
@@ -284,16 +298,28 @@ pub async fn download_jarvis_model_handler(
             .await
             .is_ok()
         {
-            if let (Ok(cfg), Ok(models)) = (
-                jarvis.db.get_jarvis_config(),
-                ensure_catalog_seeded(&jarvis.db),
-            ) {
-                JarvisService::apply_runtime_from_config(
-                    &jarvis.runtime,
-                    &cfg,
-                    &models,
+            if let Ok(mut cfg) = jarvis.db.get_jarvis_config() {
+                if let Ok(mut scfg) = jarvis.db.get_server_config() {
+                    scfg.jarvis_enabled = cfg.enabled;
+                    let _ = jarvis.db.update_server_config(&scfg);
+                }
+                if let Ok(models) = aura_jarvis::ensure_catalog_seeded_with_dir(
+                    &jarvis.db,
                     Some(&jarvis.models_dir),
-                );
+                ) {
+                    if cfg.active_model_id.is_none() {
+                        if let Some(m) = models.iter().find(|m| m.verified) {
+                            cfg.active_model_id = Some(m.id.clone());
+                            let _ = jarvis.db.update_jarvis_config(&cfg);
+                        }
+                    }
+                    JarvisService::apply_runtime_from_config(
+                        &jarvis.runtime,
+                        &cfg,
+                        &models,
+                        Some(&jarvis.models_dir),
+                    );
+                }
             }
         }
     });

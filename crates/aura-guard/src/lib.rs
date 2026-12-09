@@ -1276,18 +1276,60 @@ pub fn collect_guard_status(
         .collect();
     let _ = db.replace_guard_findings(&finding_records);
 
-    // Honest Jarvis status (deterministic security monitor vs optional local AI component)
-    let jarvis_enabled = cfg.as_ref().map(|c| c.jarvis_enabled).unwrap_or(false);
+    // Honest Jarvis status (deterministic security monitor + persisted local AI state)
+    let jcfg = db.get_jarvis_config().ok();
+    let jarvis_enabled = jcfg
+        .as_ref()
+        .map(|c| c.enabled)
+        .or_else(|| cfg.as_ref().map(|c| c.jarvis_enabled))
+        .unwrap_or(false);
+    let verified_model = db.list_jarvis_models().ok().and_then(|models| {
+        let active_id = jcfg.as_ref().and_then(|c| c.active_model_id.as_deref());
+        active_id
+            .and_then(|id| models.iter().find(|m| m.id == id && m.verified).cloned())
+            .or_else(|| models.into_iter().find(|m| m.verified))
+    });
+    let has_runtime_bin = jcfg
+        .as_ref()
+        .and_then(|c| c.runtime_binary_path.as_deref())
+        .map(|p| Path::new(p).is_file())
+        .unwrap_or(false)
+        || Path::new("/opt/homebrew/bin/llama-server").is_file()
+        || Path::new("/usr/local/bin/llama-server").is_file();
+
     let (jarvis_state, jarvis_status, learning_mode) = if !jarvis_enabled {
         (
             "Disabled".to_string(),
             "Deterministic AuraGuard Active (Jarvis AI Disabled)".to_string(),
             "Opt-in Local Behavioral Learning Disabled".to_string(),
         )
-    } else {
-        // Do not pretend an AI model is loaded when no local AI runtime is installed
+    } else if let Some(m) = verified_model {
+        if has_runtime_bin {
+            (
+                "Ready".to_string(),
+                format!("AuraGuard + Jarvis Local AI Active ({})", m.name),
+                "Local Behavioral Baseline + Grounded AI Inference (Zero Telemetry)".to_string(),
+            )
+        } else {
+            (
+                "Not Installed".to_string(),
+                format!(
+                    "Deterministic AuraGuard Active (Model {} Verified, Runtime Binary Missing)",
+                    m.name
+                ),
+                "Deterministic Security Rules Only (No External AI Calls)".to_string(),
+            )
+        }
+    } else if has_runtime_bin {
         (
-            "Not installed".to_string(),
+            "Installed (No Model Active)".to_string(),
+            "Deterministic AuraGuard Active (Local AI Runtime Installed — No Verified Model Active)"
+                .to_string(),
+            "Local Behavioral Baseline Active (Deterministic Rules Only)".to_string(),
+        )
+    } else {
+        (
+            "Not Installed".to_string(),
             "Deterministic AuraGuard Active (Jarvis Local AI Runtime Not Installed)".to_string(),
             "Deterministic Security Rules Only (No External AI Calls)".to_string(),
         )

@@ -190,6 +190,18 @@ pub struct RuntimeMetricsSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthoritativeJarvisRuntimeStatus {
+    pub state: String, // "ready" | "loading" | "installed" | "stopped" | "disabled" | "failed" | "not_installed"
+    pub display_state: String,
+    pub status_summary: String,
+    pub learning_mode: String,
+    pub active_model_id: Option<String>,
+    pub active_model_name: Option<String>,
+    pub apple_metal_active: bool,
+    pub runtime_binary_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JarvisStatusReport {
     pub enabled: bool,
     pub autonomy_mode: AutonomyMode,

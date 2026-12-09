@@ -222,6 +222,13 @@ pub fn default_curated_models() -> Vec<JarvisModelRecord> {
 }
 
 pub fn ensure_catalog_seeded(db: &Database) -> Result<Vec<JarvisModelRecord>, JarvisError> {
+    ensure_catalog_seeded_with_dir(db, None)
+}
+
+pub fn ensure_catalog_seeded_with_dir(
+    db: &Database,
+    models_dir: Option<&Path>,
+) -> Result<Vec<JarvisModelRecord>, JarvisError> {
     let existing = db.list_jarvis_models()?;
     let curated = default_curated_models();
     for mut m in curated {
@@ -231,6 +238,28 @@ pub fn ensure_catalog_seeded(db: &Database) -> Result<Vec<JarvisModelRecord>, Ja
             m.installed = prev.installed;
             m.verified = prev.verified;
             m.verified_at = prev.verified_at;
+        }
+        if !m.verified {
+            if let Some(dir) = models_dir {
+                let candidate = dir.join(&m.filename);
+                if candidate.is_file() {
+                    if let Ok((sha, sz)) =
+                        verify_local_gguf_file(&candidate, Some(&m.expected_sha256))
+                    {
+                        m.local_path = Some(candidate.to_string_lossy().to_string());
+                        m.verified_sha256 = Some(sha);
+                        m.size_bytes = sz;
+                        m.installed = true;
+                        m.verified = true;
+                        m.verified_at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
+                    }
+                }
+            }
+        } else if let Some(ref lp) = m.local_path {
+            if !Path::new(lp).is_file() {
+                m.installed = false;
+                m.verified = false;
+            }
         }
         db.upsert_jarvis_model(&m)?;
     }

@@ -49,7 +49,7 @@ pub async fn detailed_health_handler(
     let cfg = state.db.get_server_config()?;
 
     let sh_status = state.smarthub.status().ok();
-    let j_status = state.jarvis.status_report().ok();
+    let j_auth = state.jarvis.authoritative_runtime_status();
 
     Ok(Json(serde_json::json!({
         "liveness": "ok",
@@ -78,7 +78,10 @@ pub async fn detailed_health_handler(
         "auraguard": {
             "status": "operational",
             "tls_active": state.tls_operational,
-            "jarvis_state": j_status.as_ref().map(|j| j.runtime.active_backend.clone()).unwrap_or_else(|| if cfg.jarvis_enabled { "Enabled".to_string() } else { "Disabled".to_string() }),
+            "jarvis_state": j_auth.display_state,
+            "jarvis_backend_state": j_auth.state,
+            "jarvis_status": j_auth.status_summary,
+            "jarvis_active_model": j_auth.active_model_name,
         },
         "backup": {
             "status": backup.status,
