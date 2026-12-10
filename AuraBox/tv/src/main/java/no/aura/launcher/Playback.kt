@@ -432,6 +432,7 @@ internal fun AuraBoxPlayer(
         }
         if (empty) Text(no.aura.box.t("No source could be played."), color = Color.White)
         VideoControls(player, selection, streams.orEmpty(), sourceIndex,
+            chapters = serverSource?.second?.chapters.orEmpty().takeIf { useServer }.orEmpty(),
             selectSource = ::switchSource, close = close, nextEpisode = nextEpisode, openQueue = openQueue, certification = rating?.certification.takeIf { hasFrame },
             descriptors = rating?.certificationDescriptors.orEmpty(),
             hasFrame = hasFrame,

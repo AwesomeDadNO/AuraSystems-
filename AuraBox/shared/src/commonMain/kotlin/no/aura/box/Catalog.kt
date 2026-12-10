@@ -18,10 +18,13 @@ internal object Catalog {
     private val repo: TmdbRepository = if (config.isConfigured) CachingTmdbRepository(http, config) else NotConfiguredTmdbRepository
     val configured get() = config.isConfigured
     private val availabilityCache = TtlCache<Pair<TitleRef, String>, Availability>(200)
-    private val serviceCache = TtlCache<String, Map<Int, String>>(4)
+    private val serviceCache = TtlCache<String, List<DiscoveryProvider>>(4)
 
-    suspend fun watchServices(country: String): Map<Int, String> = coroutineScope {
-        if (!configured) return@coroutineScope emptyMap()
+    suspend fun watchServices(country: String): Map<Int, String> =
+        discoveryProviders(country).associate { it.id to it.name }
+
+    suspend fun discoveryProviders(country: String): List<DiscoveryProvider> = coroutineScope {
+        if (!configured) return@coroutineScope emptyList()
         serviceCache.get(country)?.let { return@coroutineScope it }
         val types = MediaType.entries.map { type ->
             async {
@@ -32,14 +35,18 @@ internal object Catalog {
                     val row = raw as? Map<*, *> ?: return@mapNotNull null
                     val id = (row["provider_id"] as? Number)?.toInt() ?: return@mapNotNull null
                     val name = row["provider_name"] as? String ?: return@mapNotNull null
-                    id to name
+                    DiscoveryProvider(id, name, TmdbImages.url("w92", row["logo_path"] as? String))
                 }
             }
         }
-        types.flatMap { it.await() }.toMap().also {
+        types.flatMap { it.await() }.distinctBy { it.id }.also {
             if (it.isNotEmpty()) serviceCache.put(country, it, 60 * 60_000L)
         }
     }
+
+    suspend fun discovery(type: MediaType, filters: Map<String, String>) = titles(repo.homeDiscovery(type, filters))
+    suspend fun movieCollection(id: Int) = titles(repo.movieCollection(id))
+    suspend fun weeklyDiscovery() = titles(repo.feed(Feed.TRENDING_ALL))
 
     suspend fun load(page: Int = 1) = coroutineScope {
         val movies = async { repo.feed(Feed.TRENDING_MOVIE, page) }

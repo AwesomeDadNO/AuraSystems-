@@ -64,7 +64,8 @@ internal fun StatusText(text: String) = Text(text, color = Color.LightGray, font
 internal fun HomePage(
     catalog: Sections?, genres: Map<Int, String>, library: Library, onRetry: () -> Unit, open: (TmdbTitle) -> Unit,
     selectedGenre: Int = 0, categoryScroll: androidx.compose.foundation.lazy.LazyListState,
-    selectGenre: (Int) -> Unit, myServices: MyServices,
+    selectGenre: (Int) -> Unit, myServices: MyServices, layout: HomeLayout,
+    ampDesign: AuraAmpWidgetDesign, openCollection: ((String) -> Boolean)? = null,
     auraAmp: no.aura.box.AuraAmpCompanion? = null, ampPlayback: no.aura.box.AuraAmpWidgetState? = null,
 ) {
     val allMovies = titles(catalog?.movies)
@@ -72,12 +73,21 @@ internal fun HomePage(
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val platform = LocalPlatform.current
     val extensions = platform.extensions
-    val layout = remember(platform.store) { no.aura.box.HomeLayout(platform.store) }
     val favorites = remember(platform.store) { no.aura.box.HomeFavorites(platform.store) }
     val apps = platform.homeApps
     var editApps by remember { mutableStateOf(false) }
     if (editApps && apps != null) no.aura.box.HomeAppPicker(apps, favorites.ids, "Favorite apps", favorites::save) { editApps = false }
-    val rows = no.aura.box.sharedHomeRows(platform, auraAmp != null)
+    val desktop = platform.device == Device.DESKTOP
+    val discovery = rememberHomeDiscovery(LocalProfileSettingsAccess.current, library.liked, discoveryHistory(platform.store))
+    val watchlist by produceState(emptyList<TmdbTitle>(), library.saved, desktop) {
+        value = if (desktop) coroutineScope {
+            library.saved.mapNotNull(TitleRef::parse).reversed().take(12).chunked(4).flatMap { batch ->
+                batch.map { ref -> async { (Catalog.details(ref) as? TmdbResult.Ok)?.value?.posterTitle() } }
+                    .mapNotNull { it.await() }
+            }
+        } else emptyList()
+    }
+    val rows = no.aura.box.sharedHomeRows(platform, !desktop && auraAmp != null)
     val homeGenres = genreWheel(genres.filterKeys { it < 10759 || it == 10770 }, MediaType.MOVIE, LocalAnimeEnabled.current)
     val activeGenre = homeGenres.firstOrNull { it.id == selectedGenre }
     val types = listOf(MediaType.MOVIE, MediaType.TV)
@@ -123,7 +133,7 @@ internal fun HomePage(
         }
     }
     val arrangedRows = remember(layout, rows) { layout.arranged(rows).filter { layout.isShown(it) } }
-    val musicAtTop = auraAmp != null && arrangedRows.firstOrNull() == no.aura.box.HomeRow.Music
+    val musicAtTop = !desktop && auraAmp != null && arrangedRows.firstOrNull() == no.aura.box.HomeRow.Music
     PageColumn(list) {
         if (musicAtTop) item("auraamp-top") {
             no.aura.box.AuraAmpHomeWidget(auraAmp!!, ampPlayback)
@@ -134,6 +144,12 @@ internal fun HomePage(
                 compact = activeGenre != null, animateHeight = true,
                 emptyLabel = activeGenre?.name,
             )
+        }
+        if (desktop && auraAmp != null && ampPlayback != null) item("auraamp-companion") {
+            when (ampDesign) {
+                AuraAmpWidgetDesign.Widescreen -> AuraAmpHomeWidget(auraAmp, ampPlayback)
+                AuraAmpWidgetDesign.InfoCards -> AuraAmpInfoCards(auraAmp, ampPlayback)
+            }
         }
         if (homeGenres.isNotEmpty()) item("genres") {
             HomeCategories(listOf(WheelGenre(0, t("Trending"))) + homeGenres, activeGenre?.id ?: 0,
@@ -158,6 +174,7 @@ internal fun HomePage(
             }
             return@PageColumn
         }
+        if (watchlist.isNotEmpty()) item("my-list") { HomePosters(watchlist, open, t("My List")) }
         for (row in arrangedRows) {
             if (row == no.aura.box.HomeRow.Music && musicAtTop) continue
             val items = when (row) {
@@ -172,10 +189,11 @@ internal fun HomePage(
                 no.aura.box.HomeRow.Apps -> if (apps != null) item(row.name) { no.aura.box.HomeAppsRow(apps, favorites) { editApps = true } }
                 no.aura.box.HomeRow.Continue -> if (extensions != null) item(row.name) { extensions.ContinueRow(open = open) }
                 no.aura.box.HomeRow.Music -> if (auraAmp != null) item(row.name) { no.aura.box.AuraAmpHomeWidget(auraAmp, ampPlayback) }
-                no.aura.box.HomeRow.Trending -> if (items.isNotEmpty()) item(row.name) { HomePosters(items, open) }
-                else -> if (items.isNotEmpty()) item(row.name) { ContentRow(t(row.label), items, portrait = false, open = open) }
+                no.aura.box.HomeRow.Trending -> if (items.isNotEmpty()) item(row.name) { HomePosters(items, open, t(row.label)) }
+                else -> if (items.isNotEmpty()) item(row.name) { ContentRow(t(row.label), items, portrait = desktop, open = open) }
             }
         }
+        discoveryRows(discovery, openCollection = openCollection, open = open)
         val failure = (catalog?.movies as? TmdbResult.Failure) ?: (catalog?.series as? TmdbResult.Failure)
         if (failure != null || heroes.isEmpty() && popular.isEmpty()) item("status") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -934,12 +952,13 @@ private enum class AuraSettingsSection(val label: String, val integration: AuraI
 
 @Composable
 internal fun SettingsPage(platform: AuraPlatform, weather: LocalWeather, animeEnabled: Boolean, auraLibraryEnabled: Boolean,
-    onAuraLibraryEnabled: (Boolean) -> Unit, onAnimeEnabled: (Boolean) -> Unit, openPlugins: Boolean = false, onEditMenu: () -> Unit, onWeatherChanged: () -> Unit) {
+    onAuraLibraryEnabled: (Boolean) -> Unit, onAnimeEnabled: (Boolean) -> Unit, openPlugins: Boolean = false, onEditMenu: () -> Unit,
+    homeLayout: HomeLayout, navDesign: NavigationDesign, onNavDesignChange: (NavigationDesign) -> Unit,
+    ampDesign: AuraAmpWidgetDesign, onAmpDesignChange: (AuraAmpWidgetDesign) -> Unit, onWeatherChanged: () -> Unit) {
     val profileSync = LocalAuraProfileSettings.current
     val openUsers = no.aura.box.LocalOpenUsers.current
     val owner = no.aura.box.LocalProfileSettingsAccess.current
     val apps = platform.apps
-    val homeLayout = remember(platform.store) { no.aura.box.HomeLayout(platform.store) }
     val favorites = remember(platform.store) { no.aura.box.HomeFavorites(platform.store) }
     val amp = no.aura.box.rememberAuraAmp(platform.auraAmp)
     val sections = if (owner) AuraSettingsSection.entries.filter {
@@ -1000,6 +1019,29 @@ internal fun SettingsPage(platform: AuraPlatform, weather: LocalWeather, animeEn
                             }
                         }
                     }
+                    if (section == AuraSettingsSection.General && platform.device == Device.DESKTOP) {
+                        item("menu-design") {
+                            SettingsCard(t("Menu design")) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    NavigationDesign.entries.forEach { design ->
+                                        FilterButton(t(design.label), navDesign == design) { onNavDesignChange(design) }
+                                    }
+                                }
+                            }
+                        }
+                        if (owner) item("auraamp-widget-design") {
+                            SettingsCard(t("AuraAmp widget design")) {
+                                ModuleSwitch(t("Show AuraAmp widgets"), homeLayout.isShown(HomeRow.Music)) {
+                                    homeLayout.toggle(HomeRow.Music, HomeRow.Music.shown)
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AuraAmpWidgetDesign.entries.forEach { design ->
+                                        FilterButton(t(design.label), ampDesign == design) { onAmpDesignChange(design) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (section == AuraSettingsSection.General) item("modules") {
                         SettingsCard(t("Modules")) {
                             ModuleSwitch(t("Anime"), animeEnabled, onAnimeEnabled)
@@ -1038,6 +1080,9 @@ internal fun SettingsPage(platform: AuraPlatform, weather: LocalWeather, animeEn
                     }
                     section.integration?.takeIf { section != AuraSettingsSection.Core }?.let { group ->
                         platform.extensions?.let { ext -> item("integrations") { ext.SettingsSections(group) } }
+                        if (group == AuraIntegrationSection.Playback) item("smart-playback") {
+                            SettingsCard(t("Smart Playback")) { SmartPlaybackOptions(platform.store) }
+                        }
                     }
                     if (section == AuraSettingsSection.About) item("services") {
                         SettingsCard(t("Services")) {

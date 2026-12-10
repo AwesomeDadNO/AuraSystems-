@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import no.aura.box.AuraAmpWidgetDesign
+import no.aura.box.NavigationDesign
 import no.aura.box.I18n
 import no.aura.box.Language
 import no.aura.box.t
@@ -75,6 +77,9 @@ internal fun SettingsPanel(
     playback: PlaybackSettings, tmdbConnected: Boolean, tvHistory: TvHistory, modules: ModuleSettings,
     tvEnabled: Boolean, canManageTvAccess: Boolean, setTvAccess: (Boolean) -> Unit, openPlugins: Boolean = false, onLanguageChange: (Language) -> Unit,
     onEditMenu: () -> Unit, onEditHome: () -> Unit, onEditFavoriteApps: () -> Unit, onApproveApps: (() -> Unit)?,
+    navDesign: NavigationDesign, onNavDesignChange: (NavigationDesign) -> Unit,
+    ampDesign: AuraAmpWidgetDesign, onAmpDesignChange: (AuraAmpWidgetDesign) -> Unit,
+    auraAmpWidgetsEnabled: Boolean, onToggleAuraAmpWidgets: (Boolean) -> Unit,
     weatherCity: String, onWeatherCityChange: (String) -> Unit, playbackOptions: @Composable () -> Unit,
     syncSettings: @Composable () -> Unit, localSyncSettings: @Composable () -> Unit, connectSettings: @Composable () -> Unit, auraStore: @Composable () -> Unit, plugins: @Composable () -> Unit, installedPluginCount: Int, close: () -> Unit,
 ) {
@@ -155,6 +160,13 @@ internal fun SettingsPanel(
 
                                 SettingsSection.Playback -> {
                                     item { playbackOptions() }
+                                    item {
+                                        SettingsCard(t("Smart Playback")) {
+                                            no.aura.box.ui.SmartPlaybackOptions(
+                                                no.aura.box.LocalPlatform.current.store, "smartPlayback.${profiles?.active ?: "main"}."
+                                            )
+                                        }
+                                    }
                                     if (owner) item {
                                         SettingsCard(t("True black bars")) {
                                             SettingsToggle(t("True black bars"), playback.trueBlackBars, playback::updateTrueBlackBars)
@@ -180,6 +192,25 @@ internal fun SettingsPanel(
                                     item { SettingsHeading(t("Interface & system")) }
                                     item { SettingsRow(t("Menu editor"), open = onEditMenu) }
                                     item { SettingsRow(t("Customize Home"), open = onEditHome) }
+                                    item {
+                                        SettingsCard(t("Menu design")) {
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                NavigationDesign.entries.forEach { design ->
+                                                    FilterButton(t(design.label), navDesign == design) { onNavDesignChange(design) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (owner) item {
+                                        SettingsCard(t("AuraAmp widget design")) {
+                                            SettingsToggle(t("Show AuraAmp widgets"), auraAmpWidgetsEnabled, onToggleAuraAmpWidgets)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                AuraAmpWidgetDesign.entries.forEach { design ->
+                                                    FilterButton(t(design.label), ampDesign == design) { onAmpDesignChange(design) }
+                                                }
+                                            }
+                                        }
+                                    }
                                     item { SettingsRow(t("Favorite apps"), open = onEditFavoriteApps) }
                                     onApproveApps?.let { item { SettingsRow(t("Approved apps for children"), open = it) } }
                                     item {

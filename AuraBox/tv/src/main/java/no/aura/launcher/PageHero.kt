@@ -264,6 +264,7 @@ internal fun HomeHeroCarousel(
     categoryFocus: FocusRequester,
     compact: Boolean = false,
     emptyLabel: String? = null,
+    keepFocusInHero: Boolean = false,
     onOpen: (TmdbTitle) -> Unit,
 ) {
     var index by remember(items) { mutableIntStateOf(0) }
@@ -279,18 +280,26 @@ internal fun HomeHeroCarousel(
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val play = entry ?: remember { FocusRequester() }
+    val artworkFocus = remember { FocusRequester() }
+    val favorite = remember { FocusRequester() }
+    val dots = remember(items.size) { List(items.size) { FocusRequester() } }
+    var artworkFocused by remember { mutableStateOf(false) }
+    var actionFocused by remember { mutableStateOf(false) }
+    var favoriteFocused by remember { mutableStateOf(false) }
+    val actionShape = RoundedCornerShape(24.dp)
     val shape = RoundedCornerShape(22.dp)
     val text = Color(0xFFF9F8FF)
-    BoxWithConstraints(Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+    val legacyCarouselKeys = if (keepFocusInHero) Modifier else Modifier.onPreviewKeyEvent { event ->
         when {
-            event.type != KeyEventType.KeyDown || items.size < 2 -> false
+            items.size < 2 || event.type != KeyEventType.KeyDown -> false
             event.key == Key.DirectionLeft -> { index = nextHeroIndex(index, items.size, -1); true }
             event.key == Key.DirectionRight -> { index = nextHeroIndex(index, items.size, 1); true }
             else -> false
         }
-    }) {
-        val peek = if (items.size > 1) maxWidth * .17f else 0.dp
-        val fullHeight = ((maxWidth - peek) * .515f).coerceIn(160.dp, 520.dp)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().then(legacyCarouselKeys)) {
+        val peek = maxWidth * .085f
+        val fullHeight = ((maxWidth - peek * 2) * .39f).coerceIn(160.dp, 365.dp)
         val targetHeight = if (compact) (fullHeight * .62f).coerceAtLeast(160.dp) else fullHeight
         val height = if (listState != null) {
             animateDpAsState(targetHeight, tween(durationMillis = 320), label = "Home hero height").value
@@ -310,25 +319,45 @@ internal fun HomeHeroCarousel(
         }.value
         val trailer = detail?.takeIf { it.ref == current.ref }?.trailerKey
         Box(Modifier.fillMaxWidth().height(height + 20.dp)) {
-            for (offset in minOf(2, items.lastIndex) downTo 1) {
-                val behind = items[nextHeroIndex(index, items.size, offset)]
-                val inset = if (offset == 1 && items.size > 2) peek * .48f else 0.dp
-                Box(Modifier.align(Alignment.BottomEnd).padding(end = inset, bottom = 22.dp)
-                    .width(peek + 84.dp).height(height * (if (offset == 1) .85f else .75f))
-                    .clip(shape).background(SurfaceColor).clickable { index = nextHeroIndex(index, items.size, offset) }) {
-                    AsyncImage(TmdbImages.url(TmdbImages.HERO, behind.backdropPath ?: behind.posterPath), behind.title,
-                        Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (offset == 1) .24f else .52f)))
+            if (items.size > 1) {
+                for (offset in listOf(-1, 1)) {
+                    val neighbor = nextHeroIndex(index, items.size, offset)
+                    val behind = items[neighbor]
+                    val alignment = if (offset < 0) Alignment.BottomStart else Alignment.BottomEnd
+                    Box(Modifier.align(alignment).padding(bottom = 22.dp)
+                        .width(peek + 70.dp).height(height * .83f)
+                        .clip(shape).background(SurfaceColor).clickable { index = neighbor }) {
+                        AsyncImage(TmdbImages.url(TmdbImages.HERO, behind.backdropPath ?: behind.posterPath), behind.title,
+                            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .24f)))
+                    }
                 }
             }
-            Box(Modifier.align(Alignment.BottomStart).padding(end = peek).fillMaxWidth().height(height)
+            Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = peek).fillMaxWidth().height(height)
                 .clip(shape).background(SurfaceColor)) {
-                Crossfade(current, animationSpec = tween(380), label = "Featured artwork") { title ->
-                    AsyncImage(TmdbImages.url(TmdbImages.HERO, title.backdropPath ?: title.posterPath),
-                        title.title, Modifier.fillMaxSize().clickable { onOpen(title) }, contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().focusRequester(artworkFocus)
+                    .focusProperties {
+                        down = play
+                        if (dots.size > 1) up = dots[index]
+                    }.onFocusChanged {
+                        artworkFocused = it.isFocused
+                        if (it.isFocused) onFocused(artworkFocus)
+                    }.onPreviewKeyEvent { event ->
+                        when {
+                            items.size < 2 || event.type != KeyEventType.KeyDown -> false
+                            event.key == Key.DirectionLeft -> { index = nextHeroIndex(index, items.size, -1); true }
+                            event.key == Key.DirectionRight -> { index = nextHeroIndex(index, items.size, 1); true }
+                            else -> false
+                        }
+                    }.clickable { onOpen(current) }) {
+                    Crossfade(current, animationSpec = tween(380), label = "Featured artwork") { title ->
+                        AsyncImage(TmdbImages.url(TmdbImages.HERO, title.backdropPath ?: title.posterPath),
+                            title.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
                 }
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = .13f), .55f to Color.Transparent, 1f to Color.Black.copy(alpha = .72f))))
+                    0f to Color.Black.copy(alpha = .13f), .55f to Color.Transparent, 1f to Color.Black.copy(alpha = .72f)))
+                    .border(2.dp, if (artworkFocused) Orange else Color.Transparent, shape))
                 val chips = listOfNotNull(
                     detail?.takeIf { it.ref == current.ref }?.runtimeMinutes?.takeIf { it > 0 }?.let {
                         if (it >= 60) "${it / 60} h ${it % 60} min" else "$it min"
@@ -346,12 +375,22 @@ internal fun HomeHeroCarousel(
                     }
                 }
                 Row(Modifier.align(Alignment.BottomStart).padding(start = 18.dp, end = 72.dp, bottom = 18.dp)
-                    .then(Modifier.focusRequester(play).focusProperties { left = menu; up = categoryFocus }.onFocusChanged {
+                    .focusRequester(play).focusProperties {
+                        if (keepFocusInHero) {
+                            up = artworkFocus
+                            right = favorite
+                        } else {
+                            left = menu
+                            up = categoryFocus
+                        }
+                    }.onFocusChanged {
+                        actionFocused = it.isFocused
                         if (it.isFocused) {
                             onFocused(play)
-                            if (listState != null) scope.launch { listState.animateScrollToItem(0) }
+                            if (!keepFocusInHero && listState != null) scope.launch { listState.animateScrollToItem(0) }
                         }
-                    }).clip(RoundedCornerShape(24.dp)).clickable {
+                    }.clip(actionShape).border(2.dp, if (actionFocused) Orange else Color.Transparent, actionShape)
+                    .clickable {
                         if (trailer == null || runCatching {
                             uri.openUri("https://www.youtube.com/watch?v=$trailer")
                         }.isFailure) onOpen(current)
@@ -368,7 +407,13 @@ internal fun HomeHeroCarousel(
                 }
                 val loved = current.ref.key in liked
                 Box(Modifier.align(Alignment.BottomEnd).padding(18.dp).size(37.dp).clip(CircleShape)
-                    .border(1.dp, text.copy(alpha = .75f), CircleShape).background(Color.Black.copy(alpha = .22f))
+                    .border(if (favoriteFocused) 2.dp else 1.dp,
+                        if (favoriteFocused) Orange else text.copy(alpha = .75f), CircleShape).background(Color.Black.copy(alpha = .22f))
+                    .focusRequester(favorite).focusProperties { up = artworkFocus; left = play }
+                    .onFocusChanged {
+                        favoriteFocused = it.isFocused
+                        if (it.isFocused) onFocused(favorite)
+                    }
                     .clickable(onClickLabel = if (loved) "Fjern like" else "Lik") { onLike(current) }, contentAlignment = Alignment.Center) {
                     Icon(if (loved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, null,
                         Modifier.size(18.dp), tint = text)
@@ -377,7 +422,11 @@ internal fun HomeHeroCarousel(
             if (items.size > 1) Row(Modifier.align(Alignment.TopEnd),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 items.indices.forEach { dot ->
-                    Box(Modifier.size(12.dp).clip(CircleShape)
+                    var focused by remember { mutableStateOf(false) }
+                    Box(Modifier.size(20.dp).clip(CircleShape)
+                        .focusRequester(dots[dot]).focusProperties { down = artworkFocus }
+                        .onFocusChanged { focused = it.isFocused }
+                        .border(1.dp, if (focused) Orange else Color.Transparent, CircleShape)
                         .clickable(onClickLabel = "Vis tittel ${dot + 1}") { index = dot }, contentAlignment = Alignment.Center) {
                         Box(Modifier.size(if (dot == index) 7.dp else 5.dp)
                             .background(text.copy(alpha = if (dot == index) 1f else .28f), CircleShape))
@@ -464,7 +513,6 @@ internal fun GenreBrowse(
     }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val animeHero = rows.orEmpty().flatMap { it.second }.distinctBy { it.ref }.filter { it.backdropPath != null }.take(4)
-    val categoryFocus = remember { FocusRequester() }
     androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 28.dp)) {
         item("header") {
@@ -475,6 +523,7 @@ internal fun GenreBrowse(
             }
         }
         if (genre.id == AnimeGenre && animeHero.isNotEmpty()) item("anime-hero") {
+            val categoryFocus = remember { FocusRequester() }
             HomeHeroCarousel(animeHero, emptyMap(), menu, null, onFocused, liked = emptySet(), onLike = {},
                 categoryFocus = categoryFocus, onOpen = onOpen)
         }

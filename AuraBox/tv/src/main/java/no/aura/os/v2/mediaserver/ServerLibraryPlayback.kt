@@ -1,6 +1,8 @@
 package no.aura.os.v2.mediaserver
 
 import no.aura.os.v2.tmdb.*
+import no.aura.box.ui.EpisodeChapter
+import no.aura.box.ui.EpisodeMarkers
 import java.net.URLEncoder
 
 object ServerPlaybackPolicy {
@@ -10,7 +12,8 @@ object ServerPlaybackPolicy {
 
 /** Credential-free handle bound to the profile, account and exact server base verified at open time. */
 class ServerPlayback internal constructor(val url: String, val entry: MediaEntry, internal val sessionId: String?, internal val mediaSourceId: String?,
-    internal val ownerProfile: String, internal val accountKey: String, internal val serverId: String, internal val userId: String, internal val serverBase: String) {
+    internal val ownerProfile: String, internal val accountKey: String, internal val serverId: String, internal val userId: String, internal val serverBase: String,
+    val chapters: List<EpisodeChapter> = emptyList()) {
     override fun toString() = "ServerPlayback(<private media handle>)"
 }
 enum class ServerPlaybackEvent { START, PROGRESS, STOP }
@@ -77,18 +80,29 @@ class ServerLibraryPlayback(private val service: MediaServerService, private val
         val address = when (val r = allowed(profileId, a)) { is MediaResult.Failure -> return r; is MediaResult.Ok -> r.value }
         if (!validId(a, entry.id) || entry.type !in listOf(EntryType.MOVIE, EntryType.EPISODE, EntryType.TRACK)) return MediaResult.Failure(MediaError.NOT_FOUND)
         if (a.kind == ServerKind.PLEX) {
-            val metadata = when (val r = request(a, address, "GET", "/library/metadata/${entry.id}")) { is MediaResult.Failure -> return r; is MediaResult.Ok -> r.value }
+            val markersQuery = if (entry.type == EntryType.EPISODE) "?includeMarkers=1" else ""
+            val path = "/library/metadata/${entry.id}"
+            val marked = request(a, address, "GET", path + markersQuery)
+            val response = if (markersQuery.isNotEmpty() && marked is MediaResult.Failure &&
+                marked.error in setOf(MediaError.BAD_RESPONSE, MediaError.NOT_FOUND)) request(a, address, "GET", path)
+                else marked
+            val metadata = when (response) { is MediaResult.Failure -> return response; is MediaResult.Ok -> response.value }
             val item = metadata.obj()?.get("MediaContainer").obj()?.get("Metadata").list().firstOrNull().obj()
             val part = item?.get("Media").list().firstOrNull().obj()?.get("Part").list().firstOrNull().obj()?.str("key")
             if (part == null || !ServerPlaybackPolicy.plexPart(part)) return MediaResult.Failure(MediaError.BAD_RESPONSE)
-            return MediaResult.Ok(issue(ServerPlayback(address.url(part), entry, null, null, profileId, a.key, a.serverId, a.userId, address.base)))
+            val chapters = if (entry.type == EntryType.EPISODE) EpisodeMarkers.plex(metadata) else emptyList()
+            return MediaResult.Ok(issue(ServerPlayback(address.url(part), entry, null, null, profileId, a.key, a.serverId, a.userId, address.base, chapters)))
         }
         val info = when (val r = request(a, address, "POST", "/Items/${entry.id}/PlaybackInfo?UserId=${enc(a.userId)}", JsonOut.obj("UserId" to a.userId, "EnableDirectPlay" to true, "EnableDirectStream" to false, "EnableTranscoding" to false))) { is MediaResult.Failure -> return r; is MediaResult.Ok -> r.value.obj() }
         val source = info?.get("MediaSources").list().mapNotNull { it.obj() }.firstOrNull { it.bool("SupportsDirectPlay") && !it.bool("IsRemote") }
             ?: return MediaResult.Failure(MediaError.BAD_RESPONSE)
         val id = source.str("Id")?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,128}")) } ?: return MediaResult.Failure(MediaError.BAD_RESPONSE)
+        val chapters = if (entry.type == EntryType.EPISODE && a.kind == ServerKind.JELLYFIN) {
+            val result = request(a, address, "GET", "/MediaSegments/${entry.id}") as? MediaResult.Ok
+            EpisodeMarkers.jellyfin(result?.value)
+        } else emptyList()
         val category = if (entry.type == EntryType.TRACK) "Audio" else "Videos"
-        return MediaResult.Ok(issue(ServerPlayback(address.url("/$category/${entry.id}/stream?Static=true&MediaSourceId=${enc(id)}"), entry, info?.str("PlaySessionId"), id, profileId, a.key, a.serverId, a.userId, address.base)))
+        return MediaResult.Ok(issue(ServerPlayback(address.url("/$category/${entry.id}/stream?Static=true&MediaSourceId=${enc(id)}"), entry, info?.str("PlaySessionId"), id, profileId, a.key, a.serverId, a.userId, address.base, chapters)))
     }
     private suspend fun playbackAccount(profileId: String, supplied: ServerAccount, playback: ServerPlayback): MediaResult<ServerAccount> {
         if (issued[playback] != true) return MediaResult.Failure(MediaError.FORBIDDEN)
