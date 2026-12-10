@@ -8,6 +8,8 @@
 
 ### Changed
 
+- AuraOS TV names the top menu AuraOS and adds per-profile preferences for destination labels and AuraAmp widget layout. The compact AuraAmp layout includes play/pause, current track, next track, and playlist cards, shown only while AuraAmp reports a playback session.
+
 - AuraBox TV places the AuraAmp widgets below the home hero and shows them while the existing companion reports a playback session. Settings exposes the existing profile preference as a switch. No preference migration is needed.
 
 - The AuraBox TV launcher moves its ordered destinations into a scrollable top bar, adds a centered stacked hero, and shows a landscape Continue Watching shelf above the genre selector. Desktop and tablet navigation retain their existing layout. App identifiers and preview signing configuration are preserved.
