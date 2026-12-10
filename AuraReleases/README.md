@@ -4,6 +4,18 @@ Sist oppdatert 7. desember 2026.
 
 Her ligger ferdige, lokale installasjonsfiler per app. Byggnumrene under viser de nyeste pakkene som er funnet for hver plattform. Installert status viser hva som ble bekreftet ved siste installasjon i denne arbeidsøkten.
 
+## AuraBox Smart Playback Preview
+
+Bygg 106 er pakket og kontrollert lokalt. Installasjon og testing på fysiske enheter gjenstår.
+
+| Plattform | Pakke | Signering |
+| --- | --- | --- |
+| Android TV / Google TV | [AuraOS-TV.apk](AuraBox/Smart-Playback-TV-Preview/AuraOS-TV.apk) | Samme sertifikat som tidligere TV Preview |
+| Android mobil | [AuraBox-Mobile.apk](AuraBox/Smart-Playback-TV-Preview/AuraBox-Mobile.apk) | Samme sertifikat som mobil Preview bygg 105 |
+| macOS Apple silicon | [AuraBox-macOS-ARM64.dmg](AuraBox/Smart-Playback-TV-Preview/AuraBox-macOS-ARM64.dmg) | Lokal ad hoc-signering |
+
+[Kontrollsummer](AuraBox/Smart-Playback-TV-Preview/SHA256SUMS.txt) og [testrapport](AuraBox/Smart-Playback-TV-Preview/TEST_REPORT.md).
+
 | App | Plattform og kanal | Siste pakke | Installert status |
 | --- | --- | --- | --- |
 | AuraBox | Mac, Apple silicon | [1.1.0 · bygg 104](AuraBox/build104/AuraBox-1.1.0-build104-mac-arm64.dmg) | ARM64-DMG verifisert. Eksisterende Tailscale-noder holdes tilkoblet når nye OAuth-nøkler ikke kan utstedes. |
