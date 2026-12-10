@@ -20,6 +20,8 @@ import no.aura.connect.model.NodeEndpoint
 import no.aura.connect.model.NodeRole
 import no.aura.connect.model.Platform
 import no.aura.connect.modules.backup.AuraBackupModule
+import no.aura.connect.modules.music.AuraMusicModule
+import no.aura.connect.modules.music.MusicStreamDescriptor
 import no.aura.connect.modules.play.AuraPlayModule
 import no.aura.connect.modules.play.CastRequest
 import no.aura.connect.modules.play.PlayAction
@@ -34,9 +36,15 @@ import no.aura.connect.modules.sync.AuraSyncModule
 import no.aura.connect.modules.sync.ProfileBundle
 import no.aura.connect.modules.sync.SyncedPlaylist
 import no.aura.connect.modules.sync.SyncedTrackRef
+import no.aura.sdk.AuraSdkBridge
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Clean AuraConnect-powered gateway for AuraAmp Desktop & Android TV.
@@ -65,6 +73,14 @@ class DesktopAuraPlayGateway(
 
     private var localBridge: LocalAuraPlaybackBridge? = null
     private var arlSupplier: () -> String = { "" }
+    private val localMediaStreamer = DesktopLocalMediaStreamer()
+    private val localTrackFiles = ConcurrentHashMap<String, File>()
+    private val reconnectLock = Mutex()
+    private val explicitDisconnect = AtomicBoolean(false)
+
+    fun registerLocalTrackFile(trackId: String, file: File) {
+        if (file.isFile) localTrackFiles[trackId] = file
+    }
 
     private val node: AuraConnectNode = AuraConnectNode(
         device = DeviceInfo(
@@ -135,6 +151,30 @@ class DesktopAuraPlayGateway(
         AuraSpeakerModule(isSink = false, isController = true)
     )
 
+    private val musicModule: AuraMusicModule = node.register(
+        AuraMusicModule(
+            onResolveStream = { req ->
+                val targetId = _connectedDevice.value?.deviceId
+                val peerHost = targetId?.let { id ->
+                    node.connectedPeers.value.firstOrNull { it.device.id == id }?.endpoint?.host
+                        ?: node.pairedPeers.value.firstOrNull { it.device.id == id }?.lastEndpoint?.host
+                } ?: node.connectedPeers.value.firstOrNull()?.endpoint?.host
+                val file = localTrackFiles[req.trackId]
+                if (file != null && !peerHost.isNullOrBlank()) {
+                    localMediaStreamer.offer(file, peerHost)?.let { url ->
+                        MusicStreamDescriptor(
+                            trackId = req.trackId,
+                            url = url,
+                            mimeType = "audio/mpeg",
+                            codec = file.extension.uppercase().ifBlank { "AUDIO" },
+                            isLocalFile = true,
+                        )
+                    }
+                } else null
+            }
+        )
+    )
+
     private val _pairedDevices = MutableStateFlow<List<AuraPlayDevice>>(emptyList())
     override val pairedDevices: StateFlow<List<AuraPlayDevice>> = _pairedDevices.asStateFlow()
 
@@ -195,25 +235,33 @@ class DesktopAuraPlayGateway(
         scope.launch {
             node.pairedPeers.collect { peers ->
                 val connectedIds = node.connectedPeers.value.map { it.device.id }.toSet()
-                _pairedDevices.value = peers.map { p ->
-                    AuraPlayDevice(
+                val deduped = LinkedHashMap<String, AuraPlayDevice>()
+                for (p in peers) {
+                    if (p.device.id == localDeviceId) continue
+                    val ep = p.lastEndpoint
+                    val cand = AuraPlayDevice(
                         deviceId = p.device.id,
                         name = p.device.name,
-                        host = p.lastEndpoint?.host.orEmpty(),
-                        port = p.lastEndpoint?.port ?: NodeEndpoint.DEFAULT_PORT,
+                        host = ep?.host.orEmpty(),
+                        port = ep?.port ?: NodeEndpoint.DEFAULT_PORT,
                         type = p.device.platform.name,
                         isPaired = true,
                         isConnected = p.device.id in connectedIds,
                     )
+                    val prev = deduped[p.device.id]
+                    if (prev == null || preferDevice(cand, prev)) deduped[p.device.id] = cand
                 }
+                _pairedDevices.value = deduped.values.toList()
             }
         }
         scope.launch {
             node.discoveredNodes.collect { found ->
                 val pairedIds = node.pairedPeers.value.map { it.device.id }.toSet()
                 val connectedIds = node.connectedPeers.value.map { it.device.id }.toSet()
-                _discoveredDevices.value = found.map { d ->
-                    AuraPlayDevice(
+                val deduped = LinkedHashMap<String, AuraPlayDevice>()
+                for (d in found) {
+                    if (d.deviceId == localDeviceId) continue
+                    val cand = AuraPlayDevice(
                         deviceId = d.deviceId,
                         name = d.name,
                         host = d.endpoint.host,
@@ -222,7 +270,10 @@ class DesktopAuraPlayGateway(
                         isPaired = d.deviceId in pairedIds,
                         isConnected = d.deviceId in connectedIds,
                     )
+                    val prev = deduped[d.deviceId]
+                    if (prev == null || preferDevice(cand, prev)) deduped[d.deviceId] = cand
                 }
+                _discoveredDevices.value = deduped.values.toList()
             }
         }
         scope.launch {
@@ -359,6 +410,7 @@ class DesktopAuraPlayGateway(
             return
         }
         scope.launch {
+            explicitDisconnect.set(false)
             _phase.value = AuraPlayPhase.CONNECTING
             val ep = NodeEndpoint(host = device.host, port = device.port)
             node.pairWithPin(ep, pin).fold(
@@ -412,6 +464,7 @@ class DesktopAuraPlayGateway(
 
     override fun connectPaired(deviceId: String, onConnected: () -> Unit) {
         scope.launch {
+            explicitDisconnect.set(false)
             _phase.value = AuraPlayPhase.CONNECTING
             node.connectToPairedPeer(deviceId).fold(
                 onSuccess = { peer ->
@@ -441,10 +494,12 @@ class DesktopAuraPlayGateway(
     }
 
     override fun disconnectRemote(pauseRemote: Boolean) {
+        explicitDisconnect.set(true)
         val target = _connectedDevice.value?.deviceId
         if (pauseRemote && target != null) {
             scope.launch { playModule.sendCommand(target, PlayCommand(PlayAction.PAUSE)) }
         }
+        localMediaStreamer.stop()
         _connectedDevice.value = null
         _remoteState.value = null
         _phase.value = AuraPlayPhase.IDLE
@@ -452,6 +507,10 @@ class DesktopAuraPlayGateway(
     }
 
     override fun forgetDevice(deviceId: String) {
+        if (_connectedDevice.value?.deviceId == deviceId) {
+            explicitDisconnect.set(true)
+            localMediaStreamer.stop()
+        }
         scope.launch {
             node.unpairPeer(deviceId)
             if (_connectedDevice.value?.deviceId == deviceId) {
@@ -459,6 +518,38 @@ class DesktopAuraPlayGateway(
                 _remoteState.value = null
             }
         }
+    }
+
+    /** Single-flight bounded reconnect that restores remote playback state without duplicate loops. */
+    suspend fun recoverRemoteSession(maxAttempts: Int = 4): Boolean {
+        val target = _connectedDevice.value?.deviceId ?: return false
+        if (explicitDisconnect.get()) return false
+        if (!reconnectLock.tryLock()) return false
+        return try {
+            for (attempt in 0 until maxAttempts) {
+                if (explicitDisconnect.get() || _connectedDevice.value?.deviceId != target) return false
+                val res = node.connectToPairedPeer(target)
+                if (res.isSuccess) {
+                    playModule.requestState(target)?.let { st ->
+                        _remoteState.value = toRemotePlayState(st, _connectedDevice.value?.name.orEmpty())
+                    }
+                    _phase.value = AuraPlayPhase.CONNECTED
+                    return true
+                }
+                delay(AuraSdkBridge.nextReconnectDelayMs(attempt, 500L, 15_000L))
+            }
+            false
+        } finally {
+            reconnectLock.unlock()
+        }
+    }
+
+    private fun preferDevice(candidate: AuraPlayDevice, current: AuraPlayDevice): Boolean {
+        if (candidate.host.isBlank()) return false
+        if (current.host.isBlank()) return true
+        val candUrl = "https://${candidate.host}:${candidate.port}"
+        val curUrl = "https://${current.host}:${current.port}"
+        return AuraSdkBridge.prioritizeEndpoints(listOf(curUrl, candUrl)).firstOrNull() == candUrl
     }
 
     override fun playTrackOnSonos(speakerId: String, track: TrackItem, streamUrl: String) {
@@ -581,8 +672,12 @@ class DesktopAuraPlayGateway(
     override fun addToQueue(track: TrackItem, playNext: Boolean) =
         sendRemoteCommand(PlayCommand(PlayAction.QUEUE_ADD, item = toPlayItem(track), playNext = playNext))
     override fun removeFromQueue(index: Int) = sendRemoteCommand(PlayCommand(PlayAction.QUEUE_REMOVE, fromIndex = index))
+    override fun moveInQueue(fromIndex: Int, toIndex: Int) =
+        sendRemoteCommand(PlayCommand(PlayAction.QUEUE_MOVE, fromIndex = fromIndex, toIndex = toIndex))
 
     override fun stop() {
+        explicitDisconnect.set(true)
+        localMediaStreamer.stop()
         scope.launch { node.stop() }
         started = false
     }

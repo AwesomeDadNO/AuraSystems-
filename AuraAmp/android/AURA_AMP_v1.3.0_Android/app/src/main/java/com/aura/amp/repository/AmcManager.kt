@@ -152,7 +152,10 @@ object AmcManager {
         } finally {
             try { socket?.close() } catch (_: Exception) {}
         }
-        servers
+        val rankedUrls = no.aura.sdk.AuraSdkBridge.prioritizeEndpoints(servers.map { it.baseUrl })
+        val orderMap = rankedUrls.withIndex().associate { (i, u) -> u.trimEnd('/') to i }
+        servers.distinctBy { it.serverId }
+            .sortedBy { orderMap[it.baseUrl.trimEnd('/')] ?: Int.MAX_VALUE }
     }
 
     /** Claims a 6-digit pairing code from AuraCore / AMC via POST /api/v1/link/claim over pinned HTTPS. */
@@ -758,6 +761,139 @@ object AmcManager {
         } catch (_: Exception) {
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    data class RemoteHubCommandAck(
+        val commandId: String,
+        val duplicateIgnored: Boolean,
+        val targetDeviceId: String,
+        val action: String,
+        val queueRevision: Long,
+        val status: String,
+    )
+
+    suspend fun fetchRemoteSessions(context: Context): Result<JSONArray> = withContext(Dispatchers.IO) {
+        if (!UserPreferences.isAuraCoreConnected(context)) {
+            return@withContext Result.failure(IllegalStateException("AuraCore is not paired"))
+        }
+        val baseUrl = UserPreferences.getAuraCoreServerUrl(context)
+        val token = UserPreferences.getAuraCoreAccessToken(context)
+        val pin = UserPreferences.getAuraCorePin(context)
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteDevicesRequest(baseUrl, token)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuard(context, req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            UserPreferences.markAuraCoreRevoked(context)
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote sessions HTTP $code"))
+        }
+        val arr = runCatching { JSONObject(body).optJSONArray("sessions") }.getOrNull() ?: JSONArray()
+        Result.success(arr)
+    }
+
+    suspend fun publishRemotePlaybackState(context: Context, stateJson: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!UserPreferences.isAuraCoreConnected(context)) {
+            return@withContext Result.failure(IllegalStateException("AuraCore is not paired"))
+        }
+        val baseUrl = UserPreferences.getAuraCoreServerUrl(context)
+        val token = UserPreferences.getAuraCoreAccessToken(context)
+        val pin = UserPreferences.getAuraCorePin(context)
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteStateRequest(baseUrl, token, stateJson)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuard(context, req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            UserPreferences.markAuraCoreRevoked(context)
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote state HTTP $code"))
+        }
+        Result.success(runCatching { JSONObject(body) }.getOrDefault(JSONObject()))
+    }
+
+    suspend fun dispatchRemoteCommand(
+        context: Context,
+        targetDeviceId: String,
+        action: String,
+        payloadJson: String? = null,
+        commandId: String = java.util.UUID.randomUUID().toString(),
+        expectedQueueRevision: Long? = null,
+    ): Result<RemoteHubCommandAck> = withContext(Dispatchers.IO) {
+        if (!UserPreferences.isAuraCoreConnected(context)) {
+            return@withContext Result.failure(IllegalStateException("AuraCore is not paired"))
+        }
+        val baseUrl = UserPreferences.getAuraCoreServerUrl(context)
+        val token = UserPreferences.getAuraCoreAccessToken(context)
+        val pin = UserPreferences.getAuraCorePin(context)
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteCommandRequest(
+            baseUrl = baseUrl,
+            token = token,
+            targetDeviceId = targetDeviceId,
+            action = action,
+            payloadJson = payloadJson,
+            commandId = commandId,
+            expectedQueueRevision = expectedQueueRevision,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuard(context, req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            if (code == 401) UserPreferences.markAuraCoreRevoked(context)
+            return@withContext Result.failure(SecurityException("Remote command rejected (HTTP $code)"))
+        }
+        if (code == 409) {
+            return@withContext Result.failure(IllegalStateException("Queue revision conflict (HTTP 409): $body"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote command HTTP $code: $body"))
+        }
+        val obj = JSONObject(body)
+        Result.success(
+            RemoteHubCommandAck(
+                commandId = obj.optString("commandId", commandId),
+                duplicateIgnored = obj.optBoolean("duplicateIgnored", false),
+                targetDeviceId = obj.optString("targetDeviceId", targetDeviceId),
+                action = obj.optString("action", action),
+                queueRevision = obj.optLong("queueRevision", 0L),
+                status = obj.optString("status", "dispatched"),
+            )
+        )
+    }
+
+    private suspend fun executePinnedOrGuard(
+        context: Context,
+        req: no.aura.sdk.SdkHttpRequestDescriptor,
+        baseUrl: String,
+        token: String,
+        pin: String,
+    ): Pair<Int, String> {
+        val profile = UserPreferences.getAuraCoreProfileId(context)
+        if (MobileAuraGuard.active(context)) {
+            val path = java.net.URI(req.url).rawPath
+            MobileAuraGuard.request(context, baseUrl, token, req.method, path, profile, req.bodyJson)?.let {
+                return it
+            }
+        }
+        val conn = AuraCoreTls.openPinned(URL(req.url), pin).apply {
+            requestMethod = req.method
+            connectTimeout = 8000
+            readTimeout = 8000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            setRequestProperty("X-Profile-ID", profile)
+            if (req.bodyJson != null) {
+                doOutput = true
+                outputStream.use { it.write(req.bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        return try {
+            val rc = conn.responseCode
+            val text = runCatching {
+                (if (rc in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.getOrDefault("")
+            rc to text
+        } finally {
+            conn.disconnect()
         }
     }
 

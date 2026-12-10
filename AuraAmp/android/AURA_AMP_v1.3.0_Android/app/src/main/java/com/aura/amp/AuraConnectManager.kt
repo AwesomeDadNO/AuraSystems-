@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import com.aura.amp.data.AndroidSecureVault
 import com.aura.amp.data.LocalAudioManager
 import com.aura.amp.data.UserPreferences
 import com.aura.amp.i18n.tr
@@ -18,10 +19,12 @@ import com.aura.amp.ui.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import no.aura.connect.AuraConnectNode
 import no.aura.connect.handoff.AndroidLocalHandoffProvider
 import no.aura.connect.handoff.LocalHandoffProvider
@@ -47,10 +50,13 @@ import no.aura.connect.modules.speaker.AuraSpeakerModule
 import no.aura.connect.modules.sync.AuraSyncModule
 import no.aura.connect.modules.sync.ProfileBundle
 import no.aura.connect.storage.LocalSecureStorage
+import no.aura.connect.storage.SecureStorage
 import no.aura.connect.transport.DiscoveryProvider
+import no.aura.sdk.AuraSdkBridge
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Unified AuraConnect controller & receiver hub for AuraAmp Android.
@@ -178,6 +184,64 @@ object AuraConnectManager {
     private val castTracks = ConcurrentHashMap<String, Track>()
     @Volatile private var keepScanning = false
     private var networkCallbackRegistered = false
+    private val reconnectLock = Mutex()
+    private val userDisconnected = AtomicBoolean(false)
+
+    private class AndroidVaultSecureStorage(
+        private val context: Context,
+        private val legacy: LocalSecureStorage,
+    ) : SecureStorage {
+        private val keyPrefix = "ac_amp_node:"
+        private val indexKey = "${keyPrefix}__keys__"
+        private val lock = Any()
+
+        init {
+            // Migrate any pre-P2.2 plaintext LocalSecureStorage keys into AndroidKeyStore-backed vault.
+            synchronized(lock) {
+                val legacyKeys = legacy.keys()
+                if (legacyKeys.isNotEmpty()) {
+                    val existing = loadIndex().toMutableSet()
+                    for (k in legacyKeys) {
+                        val v = legacy.get(k) ?: continue
+                        if (AndroidSecureVault.get(context, keyPrefix + k) == null) {
+                            AndroidSecureVault.put(context, keyPrefix + k, v)
+                        }
+                        existing.add(k)
+                    }
+                    saveIndex(existing)
+                }
+            }
+        }
+
+        private fun loadIndex(): Set<String> =
+            AndroidSecureVault.get(context, indexKey)
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
+
+        private fun saveIndex(keys: Set<String>) {
+            AndroidSecureVault.put(context, indexKey, keys.joinToString("\n"))
+        }
+
+        override fun get(key: String): String? = synchronized(lock) {
+            AndroidSecureVault.get(context, keyPrefix + key)
+        }
+
+        override fun put(key: String, value: String) = synchronized(lock) {
+            AndroidSecureVault.put(context, keyPrefix + key, value)
+            val updated = loadIndex() + key
+            saveIndex(updated)
+        }
+
+        override fun remove(key: String) = synchronized(lock) {
+            AndroidSecureVault.remove(context, keyPrefix + key)
+            saveIndex(loadIndex() - key)
+        }
+
+        override fun keys(): Set<String> = synchronized(lock) { loadIndex() }
+    }
 
     fun init(context: Context) {
         if (app != null) return
@@ -191,7 +255,8 @@ object AuraConnectManager {
             }
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() }?.let { "AuraAmp ($it)" } ?: "AuraAmp Phone"
 
-        val storage = LocalSecureStorage(namespace = "auraconnect_amp_phone")
+        val legacyStorage = LocalSecureStorage(namespace = "auraconnect_amp_phone")
+        val storage: SecureStorage = AndroidVaultSecureStorage(appCtx, legacyStorage)
         val handoff = AndroidLocalHandoffProvider(
             context = appCtx,
             displayNameOverride = "AuraAmp",
@@ -281,8 +346,21 @@ object AuraConnectManager {
                         )
                     }
                 val merged = LinkedHashMap<String, Device>()
-                discovered.forEach { merged["${it.host}:${it.port}"] = it }
-                manualDevices.values.forEach { merged.putIfAbsent("${it.host}:${it.port}", it) }
+                fun putPreferred(dev: Device) {
+                    val key = dev.deviceId?.takeIf { it.isNotBlank() } ?: "${dev.host}:${dev.port}"
+                    val existing = merged[key]
+                    if (existing == null) {
+                        merged[key] = dev
+                    } else {
+                        val curUrl = "https://${existing.host}:${existing.port}"
+                        val candUrl = "https://${dev.host}:${dev.port}"
+                        if (AuraSdkBridge.prioritizeEndpoints(listOf(curUrl, candUrl)).firstOrNull() == candUrl) {
+                            merged[key] = dev
+                        }
+                    }
+                }
+                discovered.forEach(::putPreferred)
+                manualDevices.values.forEach(::putPreferred)
                 main.post {
                     _devices.value = merged.values.toList()
                     autoSelect()
@@ -409,10 +487,23 @@ object AuraConnectManager {
 
     private fun recoverConnection() {
         val id = connectedDeviceId ?: return
+        if (userDisconnected.get()) return
         scope.launch {
-            runCatching { mediaServer.restart() }
-            node?.connectToPairedPeer(id)
-            playModule?.requestState(id)?.let { st -> main.post { applyPlaybackState(st) } }
+            if (!reconnectLock.tryLock()) return@launch
+            try {
+                runCatching { mediaServer.restart() }
+                for (attempt in 0 until 3) {
+                    if (userDisconnected.get() || connectedDeviceId != id) return@launch
+                    val res = node?.connectToPairedPeer(id)
+                    if (res?.isSuccess == true) {
+                        playModule?.requestState(id)?.let { st -> main.post { applyPlaybackState(st) } }
+                        return@launch
+                    }
+                    delay(AuraSdkBridge.nextReconnectDelayMs(attempt, 500L, 15_000L))
+                }
+            } finally {
+                reconnectLock.unlock()
+            }
         }
     }
 
@@ -444,6 +535,7 @@ object AuraConnectManager {
 
     fun playOn(tv: PairedTv) {
         if (connectedDeviceId == tv.deviceId) return
+        userDisconnected.set(false)
         if (connectedDeviceId != null) playOnPhone(handBack = false)
         _message.value = tr("Connecting to %s …", tv.name)
         scope.launch {
@@ -477,6 +569,7 @@ object AuraConnectManager {
 
     fun playOnPhone(handBack: Boolean = true) {
         val id = connectedDeviceId ?: return
+        userDisconnected.set(true)
         val state = _remote.value
         val handOver = if (handBack && state != null) handBackQueue(state) else null
         if (handBack) {
@@ -559,6 +652,7 @@ object AuraConnectManager {
             return
         }
         keepScanning = false
+        userDisconnected.set(false)
         _selected.value = device
         _phase.value = Phase.CONNECTING
         _message.value = tr("Connecting to %s…", device.name)
@@ -652,6 +746,8 @@ object AuraConnectManager {
     }
 
     fun removeFromQueue(index: Int) = sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_REMOVE, fromIndex = index))
+    fun moveInQueue(fromIndex: Int, toIndex: Int) =
+        sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_MOVE, fromIndex = fromIndex, toIndex = toIndex))
     fun clearUpcoming() = sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_CLEAR))
 
     private fun sendPlayCommand(cmd: PlayCommand): Boolean {

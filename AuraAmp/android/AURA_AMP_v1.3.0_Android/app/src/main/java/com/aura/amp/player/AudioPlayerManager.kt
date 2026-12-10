@@ -456,6 +456,39 @@ object AudioPlayerManager {
         _queue.value = baseQueue
     }
 
+    /** Removes an upcoming item at 0-based [upcomingIndex] without interrupting the active track. */
+    fun removeFromQueue(upcomingIndex: Int) {
+        val targetOrderPos = pos + 1 + upcomingIndex
+        if (upcomingIndex < 0 || targetOrderPos !in playOrder.indices) return
+        val removedBase = playOrder[targetOrderPos]
+        val newOrder = playOrder.toMutableList().apply { removeAt(targetOrderPos) }
+        val currentBase = playOrder.getOrNull(pos) ?: -1
+        if (removedBase !in newOrder && removedBase in baseQueue.indices) {
+            val keep = baseQueue.indices.filter { it != removedBase }
+            val remap = keep.withIndex().associate { (newIdx, oldIdx) -> oldIdx to newIdx }
+            playOrder = newOrder.mapNotNull { remap[it] }
+            pos = remap[currentBase]?.let { playOrder.indexOf(it) } ?: pos
+            baseQueue = keep.map { baseQueue[it] }
+            _queue.value = baseQueue
+        } else {
+            playOrder = newOrder
+        }
+    }
+
+    /** Reorders upcoming items at 0-based [fromUpcomingIndex] -> [toUpcomingIndex]. */
+    fun moveInQueue(fromUpcomingIndex: Int, toUpcomingIndex: Int) {
+        val fromOrderPos = pos + 1 + fromUpcomingIndex
+        val toOrderPos = pos + 1 + toUpcomingIndex
+        if (fromUpcomingIndex < 0 || toUpcomingIndex < 0 ||
+            fromOrderPos !in playOrder.indices || toOrderPos !in playOrder.indices ||
+            fromOrderPos == toOrderPos
+        ) return
+        val mutable = playOrder.toMutableList()
+        val moved = mutable.removeAt(fromOrderPos)
+        mutable.add(toOrderPos, moved)
+        playOrder = mutable
+    }
+
     // ---- Transport ----------------------------------------------------------
 
     /** Advance to the next track (wraps when repeat is active; stops at the end otherwise). */

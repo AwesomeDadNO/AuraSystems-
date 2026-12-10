@@ -133,6 +133,7 @@ interface AuraPlayGateway {
     fun setRepeatMode(mode: RepeatMode)
     fun addToQueue(track: TrackItem, playNext: Boolean = false) = Unit
     fun removeFromQueue(index: Int)
+    fun moveInQueue(fromIndex: Int, toIndex: Int) = Unit
     fun stop()
 }
 

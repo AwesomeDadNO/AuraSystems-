@@ -242,7 +242,10 @@ class DesktopAuraCoreRepository(
         } finally {
             runCatching { socket?.close() }
         }
-        servers
+        val rankedUrls = no.aura.sdk.AuraSdkBridge.prioritizeEndpoints(servers.map { it.baseUrl })
+        val orderMap = rankedUrls.withIndex().associate { (i, u) -> u.trimEnd('/') to i }
+        servers.distinctBy { it.serverId }
+            .sortedBy { orderMap[it.baseUrl.trimEnd('/')] ?: Int.MAX_VALUE }
     }
 
     override suspend fun claimCode(
@@ -1216,6 +1219,175 @@ class DesktopAuraCoreRepository(
             _connectionInfo.value = loadSavedInfo()
             Result.success(no.aura.sdk.SdkConnectionState.AUTHENTICATED)
         }
+
+    data class RemoteHubCommandAck(
+        val commandId: String,
+        val duplicateIgnored: Boolean,
+        val targetDeviceId: String,
+        val action: String,
+        val queueRevision: Long,
+        val status: String,
+    )
+
+    suspend fun fetchRemoteSessions(): Result<JSONArray> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteDevicesRequest(baseUrl, token)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote sessions HTTP $code"))
+        }
+        val arr = runCatching { JSONObject(body).optJSONArray("sessions") }.getOrNull() ?: JSONArray()
+        Result.success(arr)
+    }
+
+    suspend fun publishRemotePlaybackState(stateJson: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteStateRequest(baseUrl, token, stateJson)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote state HTTP $code"))
+        }
+        Result.success(runCatching { JSONObject(body) }.getOrDefault(JSONObject()))
+    }
+
+    suspend fun dispatchRemoteCommand(
+        targetDeviceId: String,
+        action: String,
+        payloadJson: String? = null,
+        commandId: String = java.util.UUID.randomUUID().toString(),
+        expectedQueueRevision: Long? = null,
+    ): Result<RemoteHubCommandAck> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteCommandRequest(
+            baseUrl = baseUrl,
+            token = token,
+            targetDeviceId = targetDeviceId,
+            action = action,
+            payloadJson = payloadJson,
+            commandId = commandId,
+            expectedQueueRevision = expectedQueueRevision,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            if (code == 401) markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Remote command rejected (HTTP $code)"))
+        }
+        if (code == 409) {
+            return@withContext Result.failure(IllegalStateException("Queue revision conflict (HTTP 409): $body"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote command HTTP $code: $body"))
+        }
+        val obj = JSONObject(body)
+        Result.success(
+            RemoteHubCommandAck(
+                commandId = obj.optString("commandId", commandId),
+                duplicateIgnored = obj.optBoolean("duplicateIgnored", false),
+                targetDeviceId = obj.optString("targetDeviceId", targetDeviceId),
+                action = obj.optString("action", action),
+                queueRevision = obj.optLong("queueRevision", 0L),
+                status = obj.optString("status", "dispatched"),
+            )
+        )
+    }
+
+    suspend fun observeRemoteStream(
+        lastEventId: String? = null,
+        maxEvents: Int = Int.MAX_VALUE,
+        onEvent: (no.aura.sdk.SdkSseEvent) -> Unit,
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteStreamRequest(baseUrl, token, lastEventId)
+            .getOrElse { return@withContext Result.failure(it) }
+        val conn = AuraCoreTls.openPinned(URI(req.url), pin).apply {
+            requestMethod = req.method
+            connectTimeout = 8_000
+            readTimeout = 30_000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        var latestId = lastEventId
+        var count = 0
+        try {
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+                return@withContext Result.failure(SecurityException("Unauthorized stream (HTTP $code)"))
+            }
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("Remote stream HTTP $code"))
+            }
+            val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+            val blockBuf = StringBuilder()
+            while (currentCoroutineContext().isActive && count < maxEvents) {
+                val line = reader.readLine() ?: break
+                if (line.isBlank()) {
+                    val block = blockBuf.toString()
+                    blockBuf.setLength(0)
+                    no.aura.sdk.AuraSdkBridge.parseSseFrame(block)?.let { ev ->
+                        if (!ev.id.isNullOrBlank()) latestId = ev.id
+                        onEvent(ev)
+                        count++
+                    }
+                } else {
+                    blockBuf.appendLine(line)
+                }
+            }
+            Result.success(latestId)
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private suspend fun executePinnedOrGuarded(
+        req: no.aura.sdk.SdkHttpRequestDescriptor,
+        baseUrl: String,
+        token: String,
+        pin: String,
+    ): Pair<Int, String> {
+        activeGuardRecord()?.let { raw ->
+            val path = URI(req.url).rawPath
+            return guardedExchange(raw, baseUrl, token, req.method, path, activeSyncProfileId, req.bodyJson)
+        }
+        val conn = AuraCoreTls.openPinned(URI(req.url), pin).apply {
+            requestMethod = req.method
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            setRequestProperty("X-Profile-ID", activeSyncProfileId)
+            if (req.bodyJson != null) {
+                doOutput = true
+                outputStream.use { it.write(req.bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        return try {
+            val rc = conn.responseCode
+            val text = runCatching {
+                (if (rc in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.getOrDefault("")
+            rc to text
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     fun markDeviceRevoked(reason: String = "Enheten er tilbakekalt. Par på nytt.") {
         vault.remove(AuraCoreTls.KEY_ACCESS_TOKEN)

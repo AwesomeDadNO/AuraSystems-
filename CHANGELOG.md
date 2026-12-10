@@ -9,6 +9,15 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ## [Unreleased]
 
+### Added
+
+- **P2.2 Discovery, Pairing & Reconnection + P2.3 Remote Playback (`AuraAmp Desktop`, `androidTv`, `android`):**
+  - Added authorized per-peer HTTP Range `206` local audio streaming in [DesktopLocalMediaStreamer.kt](AuraAmp/AuraAmp Desktop/shared/src/jvmMain/kotlin/no/aura/amp/desktop/core/DesktopLocalMediaStreamer.kt) using 256-bit random tokens, peer host checks, TTL enforcement, and `404`/`416` guards.
+  - Added canonical `deviceId` deduplication with LAN-first endpoint prioritization via `AuraSdkBridge.prioritizeEndpoints` and single-flight bounded reconnect recovery (`reconnectLock` + explicit disconnect guards) across `DesktopAuraPlayGateway.kt`, `DesktopAuraCoreRepository.kt`, `AuraConnectManager.kt`, and `AmcManager.kt`.
+  - Replaced legacy plaintext Mobile `LocalSecureStorage` with `AndroidVaultSecureStorage` (`AndroidSecureVault` + automatic migration) in `AuraConnectManager.kt`.
+  - Implemented `/api/v1/remote/*` session discovery, playback state publishing, authenticated command dispatch, stream observation, and queue `QUEUE_REMOVE` / `QUEUE_MOVE` (`moveInQueue` / `removeFromQueue`) across Desktop and Android receivers (`AuraPlayService.kt`, `AudioPlayerManager.kt`, `AuraPlayReceiver.kt`).
+  - Added `P2ConnectAndRemotePlaybackTest.kt` (4/4 pass) and `P2RemotePlaybackAndMediaServerTest.kt` (2/2 pass); verified with `cargo test -p aura-connect`, `:desktop:test` (43 ran: 42 passed, 1 pre-existing skip in `AuraGuardLibraryGateTest`), `:desktop:snapshot` (23 PNGs), `:androidTv:assembleDebug`, `:app:testDebugUnitTest` (22/22 passed), and `:app:assembleDebug`.
+
 ### Fixed
 
 - **Desktop Ambient Mode / Live Wallpaper Frame-1 Freeze & Lifecycle (`AuraAmp Desktop`):**
