@@ -134,13 +134,16 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
             else { exhausted = true; message = no.aura.box.t("No source could be played.") }
         }
     }
+    var sourceChapters by remember(session, index) { mutableStateOf(emptyList<no.aura.box.ui.EpisodeChapter>()) }
     LaunchedEffect(session, index) {
         exhausted = false
-        val url = session.sourceAt(index)?.resolve()
-        if (url == null) {
+        val source = session.sourceAt(index)?.playback()
+        if (source == null) {
             if (session.canTry(index + 1)) index++ else { exhausted = true; message = no.aura.box.t("No source could be played.") }
             return@LaunchedEffect
         }
+        val url = source.url
+        sourceChapters = source.chapters
         val start = resume
         player.media().play(url)
         if (start > 0) { delay(1500); player.controls().setTime(start) }
@@ -234,7 +237,7 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
         message?.let { Text(it, Modifier.align(Alignment.Center).background(Color(0xAA000000), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(14.dp), color = Color.White) }
         VideoCertification(session.certification.takeIf { hasFrame }, session.certificationDescriptors, time,
             Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
-        no.aura.box.ui.SmartEpisodeActions(session to index, time, length, playing, ended, chapters,
+        no.aura.box.ui.SmartEpisodeActions(session to index, time, length, playing, ended, sourceChapters.ifEmpty { chapters },
             session.smartPlayback, ::seek, next.takeIf { hasFrame && !exhausted },
             Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = if (controls.visible) 120.dp else 32.dp),
             seekRevision = seekRevision)

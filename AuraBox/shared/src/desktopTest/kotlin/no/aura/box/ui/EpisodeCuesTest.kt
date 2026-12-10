@@ -34,7 +34,9 @@ class EpisodeCuesTest {
     @Test fun actualEndIsRequiredWithoutVerifiedCredits() {
         val cue = EpisodeCountdown()
         assertFalse(cue.update(99_999, false, true, null, defaults).showNext)
-        assertTrue(cue.update(100_000, true, false, null, defaults).advance)
+        assertEquals(EpisodeTiming(true, 5_000L, false), cue.update(100_000, true, false, null, defaults))
+        assertEquals(EpisodeTiming(true, 1L, false), cue.update(100_000, true, false, null, defaults, 4_999))
+        assertTrue(cue.update(100_000, true, false, null, defaults, 5_000).advance)
         assertEquals(EpisodeTiming(true, null, false), cue.update(100_000, true, false, null, defaults.copy(autoNext = false)))
     }
 
@@ -77,5 +79,28 @@ class EpisodeCuesTest {
         assertEquals(defaults, SmartPlaybackSettings.load(store, "owner."))
         assertEquals(defaults.copy(autoNext = false, seconds = 15), SmartPlaybackSettings.load(store, "guest."))
         assertEquals("720", store.get("legacy.quality"))
+    }
+
+    @Test fun jellyfinUsesVerifiedIntroAndRecapInTicks() {
+        val markers = mapOf("Items" to listOf(
+            mapOf("Type" to "Recap", "StartTicks" to 0L, "EndTicks" to 20_000_000L),
+            mapOf("Type" to "Intro", "StartTicks" to 20_000_000L, "EndTicks" to 90_000_000L),
+            mapOf("Type" to "Outro", "StartTicks" to 90_000_000L, "EndTicks" to 100_000_000L),
+            mapOf("Type" to "Intro", "StartTicks" to -1L, "EndTicks" to 100_000_000L),
+        ))
+        assertEquals(listOf(EpisodeChapter(0, 2_000, "Recap"), EpisodeChapter(2_000, 9_000, "Intro")),
+            EpisodeMarkers.jellyfin(markers))
+    }
+
+    @Test fun plexOnlyUsesCreditsMarkedFinalAndRejectsInvalidOffsets() {
+        val markers = listOf(
+            mapOf("type" to "intro", "startTimeOffset" to 400, "endTimeOffset" to "700"),
+            mapOf("type" to "recap", "startTimeOffset" to 900, "endTimeOffset" to 700),
+            mapOf("type" to "credits", "startTimeOffset" to 8_000, "endTimeOffset" to 9_000, "final" to 0),
+            mapOf("type" to "credits", "startTimeOffset" to 9_000, "endTimeOffset" to 10_000, "final" to true),
+        )
+        val payload = mapOf("MediaContainer" to mapOf("Metadata" to listOf(mapOf("Marker" to markers))))
+        assertEquals(listOf(EpisodeChapter(400, 700, "Intro"), EpisodeChapter(9_000, 10_000, "Credits")),
+            EpisodeMarkers.plex(payload))
     }
 }

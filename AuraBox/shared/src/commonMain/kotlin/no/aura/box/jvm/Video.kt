@@ -35,7 +35,24 @@ internal fun preferenceOrder(streams: List<UltraStream>, height: Int): List<Ultr
 }
 
 /** One playable source. The URL is resolved only when the source is played; it is never shown or logged. */
-class VideoSource(val label: String, val detail: String, val quality: String, val resolve: suspend () -> String?)
+class ResolvedVideoSource(val url: String, val chapters: List<no.aura.box.ui.EpisodeChapter> = emptyList())
+
+class VideoSource private constructor(
+    val label: String, val detail: String, val quality: String,
+    private val resolved: suspend () -> ResolvedVideoSource?,
+    @Suppress("UNUSED_PARAMETER") wrapped: Unit,
+) {
+    constructor(label: String, detail: String, quality: String, resolve: suspend () -> String?) :
+        this(label, detail, quality, { resolve()?.let { ResolvedVideoSource(it) } }, Unit)
+
+    suspend fun resolve(): String? = resolved()?.url
+    suspend fun playback(): ResolvedVideoSource? = resolved()
+
+    companion object {
+        internal fun withChapters(label: String, detail: String, quality: String, resolve: suspend () -> ResolvedVideoSource?) =
+            VideoSource(label, detail, quality, resolve, Unit)
+    }
+}
 
 /** What the player plays: the sources in order (the first is the automatic choice). The player moves on when one fails. */
 class VideoSession(

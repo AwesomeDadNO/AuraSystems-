@@ -103,13 +103,16 @@ internal fun Media3VideoPlayer(session: VideoSession, expanded: Boolean, onExpan
             player.release()
         }
     }
+    var sourceChapters by remember(session, index) { mutableStateOf(emptyList<no.aura.box.ui.EpisodeChapter>()) }
     LaunchedEffect(session, index) {
         exhausted = false
-        val url = session.sourceAt(index)?.resolve()
-        if (url == null) {
+        val source = session.sourceAt(index)?.playback()
+        if (source == null) {
             if (session.canTry(index + 1)) index++ else { exhausted = true; message = t("No source could be played.") }
             return@LaunchedEffect
         }
+        val url = source.url
+        sourceChapters = source.chapters
         val item = MediaItem.Builder().setUri(url)
         val path = android.net.Uri.parse(url).path.orEmpty()
         if (path.endsWith(".m3u8", true)) item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -208,7 +211,7 @@ internal fun Media3VideoPlayer(session: VideoSession, expanded: Boolean, onExpan
             nextEpisode = playNext,
             toggleFullscreen = { onExpand(!expanded) },
         )
-        no.aura.box.ui.SmartEpisodeActions(session to index, position, duration, playing, ended, emptyList(),
+        no.aura.box.ui.SmartEpisodeActions(session to index, position, duration, playing, ended, sourceChapters,
             session.smartPlayback, { player.seekTo(it) }, playNext.takeIf { hasFrame && !exhausted },
             Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = if (controls.visible) 120.dp else 32.dp),
             seekRevision = seekRevision)

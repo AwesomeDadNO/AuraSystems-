@@ -884,7 +884,7 @@ class JvmExtensions(internal val env: JvmEnv) : AuraExtensions {
             VideoSource(source.label, source.provider, source.height.takeIf { it > 0 }?.let { "${it}p" }.orEmpty()) { source.url }
         }
         val fromServers = fromCore + servers.matches(request.ref, request.title, request.year).map { match ->
-            VideoSource(match.account.kind.title, match.account.serverName, "") {
+            VideoSource.withChapters(match.account.kind.title, match.account.serverName, "") {
                 servers.openMatch(listOf(match), request.season, request.episode)
             }
         }

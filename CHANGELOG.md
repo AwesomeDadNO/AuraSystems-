@@ -4,13 +4,19 @@
 
 ### Added
 
+- Add TMDB discovery rows with Norwegian subscription availability, personalized recommendations, weekly rankings, highly rated titles, studio collections, and music documentaries. Use verified Plex and Jellyfin episode markers when supplied by the active media server.
+
 - AuraBox adds profile-scoped Smart Playback options and shared episode actions. Explicit VLC chapter labels enable intro, recap, and terminal credits actions. Android TV and Android mobile use actual playback completion for next-episode handling. Existing profile preferences require no migration.
 
 ### Fixed
 
+- Keep TV navigation focused on the selected destination. Next Episode remains visible with a countdown at the actual end when verified credits are unavailable.
+
 - AuraOS TV focuses the hero when entering Home and keeps focus on stable hero controls as artwork rotates. Compact AuraAmp transport includes Next Track.
 
 ### Changed
+
+- Use portrait posters for the desktop home library shelves and show a dedicated, titled My List shelf.
 
 - AuraBox desktop has the same menu and AuraAmp design choices as TV while retaining its sidebar. AuraAmp widgets appear below the desktop hero while the companion reports a playback session.
 

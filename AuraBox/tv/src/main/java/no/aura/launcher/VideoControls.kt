@@ -44,6 +44,7 @@ private data class VideoTrack(val group: Tracks.Group?, val index: Int, val labe
 internal fun VideoControls(player: Player, selection: PlaySelection, streams: List<UltraStream>, sourceIndex: Int,
     selectSource: (Int) -> Unit, close: () -> Unit, nextEpisode: (() -> Unit)?,
     certification: String? = null, descriptors: List<String> = emptyList(),
+    chapters: List<no.aura.box.ui.EpisodeChapter> = emptyList(),
     hasFrame: Boolean, openQueue: (() -> Unit)? = null,
     separateWindow: Boolean,
     resizeMode: Int = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
@@ -79,7 +80,7 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
         onDispose { player.removeListener(listener) }
     }
     val showCertification = !certification.isNullOrBlank() && time < 20_000L
-    val needsPosition = shown || showCertification || nextEpisode != null
+    val needsPosition = shown || showCertification || nextEpisode != null || chapters.isNotEmpty()
     LaunchedEffect(player, needsPosition) {
         if (!needsPosition) return@LaunchedEffect
         while (true) {
@@ -245,7 +246,7 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
         VideoCertification(certification, descriptors, time, Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
         Box(Modifier.fillMaxSize().focusRequester(wake).clickable { controlsState.toggle() })
         no.aura.box.ui.SmartEpisodeActions(
-            selection to sourceIndex, time, duration, playing, playbackState == Player.STATE_ENDED, emptyList(),
+            selection to sourceIndex, time, duration, playing, playbackState == Player.STATE_ENDED, chapters,
             smartPlayback, { if (player.isCurrentMediaItemSeekable) player.seekTo(it) },
             nextEpisode.takeIf { hasFrame && player.playerError == null },
             Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = if (shown) 120.dp else 32.dp)
@@ -254,7 +255,7 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
             nextModifier = Modifier.focusRequester(nextFocus),
             seekRevision = seekRevision,
             preferredFocus = nextFocus.takeUnless { shown },
-            onDismissFocus = { if (!shown) wake.requestFocus() },
+            onDismissFocus = { if (!shown) runCatching { wake.requestFocus() } },
         )
         when {
             !shown -> Unit

@@ -6,6 +6,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlin.time.TimeSource
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import no.aura.box.KeyValueStore
@@ -95,11 +97,16 @@ internal class EpisodeCountdown {
         return true
     }
 
-    fun update(position: Long, ended: Boolean, playing: Boolean, deadline: Long?, settings: SmartPlaybackSettings): EpisodeTiming {
+    fun update(position: Long, ended: Boolean, playing: Boolean, deadline: Long?, settings: SmartPlaybackSettings,
+        endElapsedMs: Long = 0): EpisodeTiming {
         if (advanced) return EpisodeTiming(false, null, false)
-        if (ended) return EpisodeTiming(true, null, settings.autoNext && !cancelled)
-        if (deadline == null || cancelled) return EpisodeTiming(false, null, false)
         val countdown = settings.seconds * 1_000L
+        if (ended) {
+            if (!settings.autoNext || cancelled) return EpisodeTiming(true, null, false)
+            val remaining = (countdown - endElapsedMs).coerceAtLeast(0)
+            return EpisodeTiming(true, remaining, remaining == 0L)
+        }
+        if (deadline == null || cancelled) return EpisodeTiming(false, null, false)
         val remaining = deadline - position
         if (remaining > countdown) armed = false
         if (remaining in 1..countdown && playing) armed = true
@@ -156,10 +163,21 @@ fun SmartEpisodeActions(
             next()
         }
     }
+    var endElapsedMs by remember(session, ended) { mutableLongStateOf(0L) }
+    LaunchedEffect(session, ended, settings.autoNext, settings.seconds, dismissed, playNext != null) {
+        if (ended && settings.autoNext && !dismissed && playNext != null) {
+            val start = TimeSource.Monotonic.markNow()
+            val limit = settings.seconds * 1_000L
+            do {
+                endElapsedMs = start.elapsedNow().inWholeMilliseconds
+                if (endElapsedMs < limit) delay(100)
+            } while (endElapsedMs < limit)
+        }
+    }
     LaunchedEffect(session, seekRevision) { countdown.seek() }
-    LaunchedEffect(session, positionMs, ended, playing, deadline, settings, seekRevision, playNext != null) {
+    LaunchedEffect(session, positionMs, ended, playing, deadline, settings, seekRevision, playNext != null, endElapsedMs) {
         if (playNext != null) {
-            timing = countdown.update(positionMs, ended, playing, deadline, settings)
+            timing = countdown.update(positionMs, ended, playing, deadline, settings, endElapsedMs)
             if (timing.advance) advance()
         }
     }

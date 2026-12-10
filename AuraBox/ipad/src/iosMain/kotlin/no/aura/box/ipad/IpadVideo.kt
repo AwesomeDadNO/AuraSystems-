@@ -73,12 +73,15 @@ internal fun IpadVideoView(bridge: NativeBridge, session: VideoSession, expanded
     var preferenceAudioApplied by remember(session, index) { mutableStateOf(false) }
     var preferenceSubtitleApplied by remember(session, index) { mutableStateOf(false) }
     var loadedIndex by remember(session) { mutableIntStateOf(-1) }
+    var sourceChapters by remember(session, index) { mutableStateOf(emptyList<no.aura.box.ui.EpisodeChapter>()) }
     LaunchedEffect(session, index) {
-        val url = session.sourceAt(index)?.resolve()
-        if (url == null) {
+        val source = session.sourceAt(index)?.playback()
+        if (source == null) {
             if (session.canTry(index + 1)) index++ else message = t("No source could be played.")
             return@LaunchedEffect
         }
+        val url = source.url
+        sourceChapters = source.chapters
         val start = resume
         ended = false
         player.load(url)
@@ -136,7 +139,7 @@ internal fun IpadVideoView(bridge: NativeBridge, session: VideoSession, expanded
         VideoCertification(session.certification, session.certificationDescriptors, time,
             Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
         no.aura.box.ui.SmartEpisodeActions(session to index, if (ended) length else time, length, playing, ended,
-            emptyList(), session.smartPlayback, { player.seekTo(it) }, playNext.takeIf { loadedIndex == index },
+            sourceChapters, session.smartPlayback, { player.seekTo(it) }, playNext.takeIf { loadedIndex == index },
             Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
                 .padding(end = 22.dp, bottom = if (controls) 120.dp else 32.dp))
         if (controls) {

@@ -97,10 +97,12 @@ internal class MediaServers(env: JvmEnv) {
     }
 
     /** A player-ready local URL for a server item (movie, episode or track). */
-    suspend fun open(account: ServerAccount, entry: MediaEntry): String? {
+    suspend fun open(account: ServerAccount, entry: MediaEntry): String? = openSource(account, entry)?.url
+
+    private suspend fun openSource(account: ServerAccount, entry: MediaEntry): ResolvedVideoSource? {
         val handle = (service.libraryPlayback.playback(ServerProfile, account, entry) as? MediaResult.Ok)?.value ?: return null
         val headers = (service.libraryPlayback.streamHeaders(ServerProfile, account, handle) as? MediaResult.Ok)?.value ?: return null
-        return proxy.serve(handle.url, headers)
+        return ResolvedVideoSource(proxy.serve(handle.url, headers), handle.chapters)
     }
 
     suspend fun playableMatch(match: ServerMatch, season: Int?, episode: Int?): Boolean {
@@ -109,13 +111,13 @@ internal class MediaServers(env: JvmEnv) {
         return episodes(match.account, match.entry, season).any { it.seasonNumber == season && it.episodeNumber == episode }
     }
 
-    suspend fun openMatch(matches: List<ServerMatch>, season: Int?, episode: Int?): String? {
+    suspend fun openMatch(matches: List<ServerMatch>, season: Int?, episode: Int?): ResolvedVideoSource? {
         for (match in matches) {
             val entry = if (match.entry.type == EntryType.SERIES) {
                 val sn = season ?: continue; val en = episode ?: continue
                 episodes(match.account, match.entry, sn).firstOrNull { it.seasonNumber == sn && it.episodeNumber == en } ?: continue
             } else match.entry
-            open(match.account, entry)?.let { return it }
+            openSource(match.account, entry)?.let { return it }
         }
         return null
     }
