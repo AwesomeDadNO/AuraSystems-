@@ -908,6 +908,8 @@ class JvmExtensions(internal val env: JvmEnv) : AuraExtensions {
         var completed = false
         var lastAuraPosition = 0L
         playVideo(VideoSession(request.title, fromServers, fallback = loadUltra, additionalFallback = loadStore,
+            smartPlayback = request.history?.let { no.aura.box.ui.SmartPlaybackSettings.load(it) }
+                ?: no.aura.box.ui.SmartPlaybackSettings(),
             playbackEnded = { position, duration ->
                 if (request.syncSimkl) simkl.playbackEnded(request.ref, request.season, request.episode, position, duration)
                 if (position >= 5_000 && duration > 0 && auraCore.server != null) {

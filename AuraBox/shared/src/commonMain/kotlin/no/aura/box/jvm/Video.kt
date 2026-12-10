@@ -55,6 +55,7 @@ class VideoSession(
     val playbackEnded: ((Long, Long) -> Unit)? = null,
     fallback: (suspend () -> List<VideoSource>)? = null,
     additionalFallback: (suspend () -> List<VideoSource>)? = null,
+    val smartPlayback: no.aura.box.ui.SmartPlaybackSettings = no.aura.box.ui.SmartPlaybackSettings(),
 ) {
     var sources by mutableStateOf(sources)
         private set

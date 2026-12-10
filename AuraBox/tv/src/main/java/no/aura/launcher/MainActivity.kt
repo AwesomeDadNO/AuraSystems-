@@ -699,23 +699,44 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
         } else if (activePlayback != null) {
             val (target, serverSource) = activePlayback!!
             val nextEpisodeTarget by produceState<PlaySelection?>(null, target) {
+                if (target.ref.type != MediaType.TV) return@produceState
                 val currentSeason = target.season ?: return@produceState
                 val currentEpisode = target.episode ?: return@produceState
                 val current = (Catalog.episodes(target.ref, currentSeason) as? TmdbResult.Ok)?.value.orEmpty()
-                val sameSeason = current.firstOrNull { it.number > currentEpisode }
+                val sameSeason = current.filter { it.number > currentEpisode }.minByOrNull { it.number }
                 val nextSeason = currentSeason + 1
                 val seasonCount = (Catalog.details(target.ref) as? TmdbResult.Ok)?.value?.seasons ?: 0
                 val following = sameSeason ?: if (nextSeason <= seasonCount)
-                    (Catalog.episodes(target.ref, nextSeason) as? TmdbResult.Ok)?.value?.firstOrNull()
+                    (Catalog.episodes(target.ref, nextSeason) as? TmdbResult.Ok)?.value?.minByOrNull { it.number }
                     else null
                 value = following?.let { target.copy(season = if (sameSeason != null) currentSeason else nextSeason,
                     episode = it.number, artwork = TmdbImages.url(TmdbImages.CARD_BACKDROP, it.stillPath),
                     startMs = 0L, startFraction = 0f) }
             }
             key(target) {
+                val playbackSession = activePlayback
+                var openingNext by remember { mutableStateOf(false) }
                 AuraBoxPlayer(
                     target, playback, serverSource, scope, transparentBars = transparentBars,
-                    nextEpisode = nextEpisodeTarget?.let { next -> { activePlayback = Pair(next, null) } },
+                    nextEpisode = nextEpisodeTarget?.let { next -> {
+                        if (!openingNext) {
+                            openingNext = true
+                            scope.launch {
+                                try {
+                                    val detail = if (serverSource == null) null
+                                        else (Catalog.details(next.ref) as? TmdbResult.Ok)?.value
+                                    val nextServer = if (detail == null || mediaServers == null) null else {
+                                        val title = TmdbTitle(detail.ref, detail.title, detail.overview, detail.posterPath,
+                                            detail.backdropPath, detail.date, detail.voteAverage, detail.voteCount, emptyList())
+                                        mediaServers.open(mediaServers.matches(title), next.season, next.episode)
+                                    }
+                                    if (activePlayback === playbackSession) activePlayback = Pair(next, nextServer)
+                                } finally {
+                                    openingNext = false
+                                }
+                            }
+                        }
+                    } },
                     openQueue = { showVideoQueue = true },
                     onEnded = { videoQueue.firstOrNull()?.let(::openQueued) },
                     close = {
@@ -724,7 +745,11 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         if (openedFromResume) {
                             details = null
                             openedFromResume = false
-                            scope.launch { withFrameNanos { }; returnToContent() }
+                        }
+                        scope.launch {
+                            withFrameNanos { }
+                            if (details != null) runCatching { detailEntry.requestFocus() }
+                            else returnToContent()
                         }
                     }
                 )
@@ -1201,6 +1226,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
             Pill(t("Menu editor")) { personalSettings = false; editMenu = true }
             Pill(t("Customize Home")) { personalSettings = false; editHome = true }
             Pill(t("Favorite apps")) { personalSettings = false; editingFavoriteApps = true }
+            no.aura.box.ui.SmartPlaybackOptions(musicPlatform.store, "smartPlayback.${profiles.active}.")
         } },
         confirmButton = { Pill(t("Close")) { personalSettings = false } })
     if (editMenu) {

@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -60,11 +62,16 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
     val play = remember { FocusRequester() }
     val wake = remember { FocusRequester() }
 
+    var seekRevision by remember(player) { mutableIntStateOf(0) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) { playWhenReady = ready }
             override fun onPlaybackStateChanged(state: Int) { playbackState = state }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                time = newPosition.positionMs
+                seekRevision++
+            }
             override fun onTracksChanged(updated: Tracks) { tracks = updated }
             override fun onTrackSelectionParametersChanged(value: androidx.media3.common.TrackSelectionParameters) { parameters = value }
         }
@@ -81,9 +88,13 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
             delay(250)
         }
     }
+    val store = no.aura.box.LocalPlatform.current.store
+    val profileId = LocalProfiles.current?.active ?: "main"
+    val smartPlayback = remember(store, profileId, selection) {
+        no.aura.box.ui.SmartPlaybackSettings.load(store, "smartPlayback.$profileId.")
+    }
     val nextFocus = remember { FocusRequester() }
-    val showNext = no.aura.box.ui.rememberNextEpisodeCue(selection, time, duration, nextEpisode != null && hasFrame)
-    LaunchedEffect(showNext) { if (showNext) controlsState.show() }
+    var cueFocused by remember { mutableStateOf(false) }
     LaunchedEffect(shown) {
         if (!shown) {
             withFrameNanos { }
@@ -187,18 +198,18 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
             selectFormat(next)
             true
         }
-        else if (!shown && event.key in setOf(Key.DirectionCenter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter)) {
+        else if (!shown && !cueFocused && event.key in setOf(Key.DirectionCenter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter)) {
             controlsState.show()
             true
         } else {
-            controlsState.show()
+            if (!cueFocused) controlsState.show()
             false
         }
     }
     val controls: @Composable () -> Unit = {
-        LaunchedEffect(showNext) {
+        LaunchedEffect(Unit) {
             withFrameNanos { }
-            if (showNext) nextFocus.requestFocus() else play.requestFocus()
+            play.requestFocus()
         }
         Box(Modifier.fillMaxSize()) {
         VideoPlayerControls(
@@ -228,13 +239,23 @@ internal fun VideoControls(player: Player, selection: PlaySelection, streams: Li
             close = close, nextEpisode = nextEpisode, openQueue = openQueue, playButtonModifier = Modifier.focusRequester(play),
             onOptionsChanged = { controlsState.show() },
         )
-        no.aura.box.ui.EpisodeActionButtons(time, duration, emptyList(), ::seek, nextEpisode.takeIf { showNext },
-            Modifier.align(Alignment.TopEnd).padding(top = 72.dp, end = 22.dp), Modifier.focusRequester(nextFocus))
         }
     }
     Box(Modifier.fillMaxSize().videoControlsMouse(controlsState).onPreviewKeyEvent(handleKey)) {
         VideoCertification(certification, descriptors, time, Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
         Box(Modifier.fillMaxSize().focusRequester(wake).clickable { controlsState.toggle() })
+        no.aura.box.ui.SmartEpisodeActions(
+            selection to sourceIndex, time, duration, playing, playbackState == Player.STATE_ENDED, emptyList(),
+            smartPlayback, { if (player.isCurrentMediaItemSeekable) player.seekTo(it) },
+            nextEpisode.takeIf { hasFrame && player.playerError == null },
+            Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = if (shown) 120.dp else 32.dp)
+                .onFocusChanged { cueFocused = it.hasFocus }
+                .focusGroup(),
+            nextModifier = Modifier.focusRequester(nextFocus),
+            seekRevision = seekRevision,
+            preferredFocus = nextFocus.takeUnless { shown },
+            onDismissFocus = { if (!shown) wake.requestFocus() },
+        )
         when {
             !shown -> Unit
             separateWindow -> Popup(

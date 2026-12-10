@@ -1038,6 +1038,9 @@ internal fun SettingsPage(platform: AuraPlatform, weather: LocalWeather, animeEn
                     }
                     section.integration?.takeIf { section != AuraSettingsSection.Core }?.let { group ->
                         platform.extensions?.let { ext -> item("integrations") { ext.SettingsSections(group) } }
+                        if (group == AuraIntegrationSection.Playback) item("smart-playback") {
+                            SettingsCard(t("Smart Playback")) { SmartPlaybackOptions(platform.store) }
+                        }
                     }
                     if (section == AuraSettingsSection.About) item("services") {
                         SettingsCard(t("Services")) {

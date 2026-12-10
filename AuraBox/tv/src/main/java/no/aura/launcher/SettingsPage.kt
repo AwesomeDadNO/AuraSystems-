@@ -155,6 +155,13 @@ internal fun SettingsPanel(
 
                                 SettingsSection.Playback -> {
                                     item { playbackOptions() }
+                                    item {
+                                        SettingsCard(t("Smart Playback")) {
+                                            no.aura.box.ui.SmartPlaybackOptions(
+                                                no.aura.box.LocalPlatform.current.store, "smartPlayback.${profiles?.active ?: "main"}."
+                                            )
+                                        }
+                                    }
                                     if (owner) item {
                                         SettingsCard(t("True black bars")) {
                                             SettingsToggle(t("True black bars"), playback.trueBlackBars, playback::updateTrueBlackBars)

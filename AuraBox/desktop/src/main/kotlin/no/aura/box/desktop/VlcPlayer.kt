@@ -106,13 +106,15 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
     var message by remember(session) { mutableStateOf<String?>(null) }
     val hasFrame by remember(video) { derivedStateOf { video.frame != 0 } }
     var exhausted by remember(session) { mutableStateOf(false) }
+    var ended by remember(session) { mutableStateOf(false) }
     val player = remember(session) {
         factory.mediaPlayers().newEmbeddedMediaPlayer().also { mp ->
             mp.videoSurface().set(factory.videoSurfaces().newVideoSurface(video, video, true))
             mp.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
                 // libVLC thread: only flag the failure; the source change happens in composition.
                 override fun error(mediaPlayer: MediaPlayer) { failedAt = index }
-                override fun playing(mediaPlayer: MediaPlayer) { message = null }
+                override fun playing(mediaPlayer: MediaPlayer) { message = null; ended = false }
+                override fun finished(mediaPlayer: MediaPlayer) { ended = true }
             })
         }
     }
@@ -156,7 +158,12 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
     var length by remember { mutableLongStateOf(0L) }
     var chapters by remember(session, index) { mutableStateOf(emptyList<no.aura.box.ui.EpisodeChapter>()) }
     var chaptersRead by remember(session, index) { mutableStateOf(false) }
-    val showNext = no.aura.box.ui.rememberNextEpisodeCue(session, time, length, next != null, chapters)
+    var seekRevision by remember(session, index) { mutableIntStateOf(0) }
+    fun seek(target: Long) {
+        time = target
+        seekRevision++
+        player.controls().setTime(target)
+    }
     var fractionPending by remember(session) { mutableStateOf(session.startPositionMs == 0L && session.startFraction > 0f) }
     LaunchedEffect(player, index) {
         while (true) {
@@ -227,8 +234,10 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
         message?.let { Text(it, Modifier.align(Alignment.Center).background(Color(0xAA000000), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(14.dp), color = Color.White) }
         VideoCertification(session.certification.takeIf { hasFrame }, session.certificationDescriptors, time,
             Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
-        no.aura.box.ui.EpisodeActionButtons(time, length, chapters, { player.controls().setTime(it) },
-            next.takeIf { showNext }, Modifier.align(Alignment.TopEnd).padding(top = 72.dp, end = 22.dp))
+        no.aura.box.ui.SmartEpisodeActions(session to index, time, length, playing, ended, chapters,
+            session.smartPlayback, ::seek, next.takeIf { hasFrame && !exhausted },
+            Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = if (controls.visible) 120.dp else 32.dp),
+            seekRevision = seekRevision)
         if (controls.visible) VideoPlayerControls(
             title = session.title, subtitle = session.subtitle, artwork = session.artwork,
             positionMs = time, durationMs = length, playing = playing,
@@ -238,10 +247,10 @@ internal fun VlcVideoView(factory: MediaPlayerFactory, session: no.aura.box.jvm.
             selectedSubtitle = player.subpictures().track(), selectSubtitle = { subtitlesApplied = true; player.subpictures().setTrack(it) },
             sources = session.sources.mapIndexed { i, s -> "${i + 1}. " + listOf(s.quality, s.label, s.detail).filter(String::isNotBlank).joinToString(" · ").take(80) },
             selectedSource = index, selectSource = { i -> if (i != index) { resume = player.status().time().coerceAtLeast(0); message = no.aura.box.t("Switching source …"); index = i } },
-            seekTo = { player.controls().setTime(it) },
-            skipBack = { player.controls().skipTime(-10_000) },
+            seekTo = ::seek,
+            skipBack = { seek((time - 10_000).coerceAtLeast(0L)) },
             togglePlay = { if (playing) player.controls().pause() else player.controls().play() },
-            skipForward = { player.controls().skipTime(10_000) }, close = onClose,
+            skipForward = { seek((time + 10_000).coerceAtMost(length.coerceAtLeast(time))) }, close = onClose,
             nextEpisode = next, toggleFullscreen = { onExpand(!expanded) },
             onOptionsChanged = { showControls() },
         )
