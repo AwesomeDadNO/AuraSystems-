@@ -236,12 +236,7 @@ object AmcManager {
                 return rc to text
             }
 
-            var (responseCode, responseText) = postClaim("/api/v1/link/claim")
-            if (responseCode == 404) {
-                val fallback = postClaim("/api/link/claim")
-                responseCode = fallback.first
-                responseText = fallback.second
-            }
+            val (responseCode, responseText) = postClaim("/api/v1/link/claim")
 
             if (responseCode !in 200..299) {
                 val errObj = try { JSONObject(responseText) } catch (_: Exception) { null }
@@ -994,8 +989,8 @@ object AmcManager {
         val token = UserPreferences.getAmcAccessToken(context)
         if (baseUrl.isNotBlank() && token.isNotBlank()) {
             try {
-                if (MobileAuraGuard.active(context)) MobileAuraGuard.request(context, baseUrl, token, "DELETE", "/api/link/me")
-                else httpDelete(baseUrl, "/api/link/me", token)
+                if (MobileAuraGuard.active(context)) MobileAuraGuard.request(context, baseUrl, token, "DELETE", "/api/v1/link/me")
+                else httpDelete(baseUrl, "/api/v1/link/me", token)
             } catch (_: Exception) {}
         }
         MobileAuraGuard.forget(context)

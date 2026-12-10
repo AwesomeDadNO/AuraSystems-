@@ -9,6 +9,13 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ## [Unreleased]
 
+### Changed
+
+- **P5 Legacy Cleanup (`AuraAmp Desktop`, `androidTv`, `android`):**
+  - Removed obsolete unversioned `/api/link/claim` fallback and migrated unpair `DELETE` requests from legacy `/api/link/me` to authoritative `/api/v1/link/me` across `DesktopAuraCoreRepository.kt` and `AmcManager.kt`.
+  - Preserved `AuraPlayCastService`, `AndroidVaultSecureStorage` migration shim, P3 pre-migration backup/rollback recovery paths, playback engines, Android Auto, Eclipse/Deezer, and local music unchanged.
+  - Verified with `:desktop:test` (48 ran: 47 passed, 1 pre-existing skip), `:desktop:snapshot` (23 PNGs), `:androidTv:assembleDebug`, `:app:testDebugUnitTest` (26/26 pass), and `:app:assembleDebug`.
+
 ### Added
 
 - **P4 AuraServer Optional Music Source Integration (`AuraAmp Desktop`, `androidTv`, `android`):**

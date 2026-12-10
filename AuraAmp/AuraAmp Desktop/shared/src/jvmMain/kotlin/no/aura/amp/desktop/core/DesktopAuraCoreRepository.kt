@@ -42,7 +42,7 @@ import java.net.URLEncoder
 /**
  * Desktop port of AuraAmp Android's AmcManager + AuraSyncManager + AuraMusicEngine client:
  *  - UDP LAN server discovery (`AURA-DISCOVER|1` on port 47132)
- *  - 6-digit pairing via `POST /api/link/claim` with automatic TLS-pinned HTTPS upgrade (`AuraCoreTls`)
+ *  - 6-digit pairing via `POST /api/v1/link/claim` with automatic TLS-pinned HTTPS upgrade (`AuraCoreTls`)
  *  - AuraMusicEngine status (`/api/music/status`), live SSE events (`/api/events`), FLAC streams, albums & search
  *  - Unified AuraConnect Snapshot sync (`/api/auraconnect/snapshot`, `/api/auraconnect/stream`)
  *  - Shared AuraBox / AuraCore profiles (`/api/v1/profiles`)
@@ -309,12 +309,7 @@ class DesktopAuraCoreRepository(
                 return rc to text
             }
 
-            var (responseCode, responseText) = postClaim(cleanUrl, "/api/v1/link/claim")
-            if (responseCode == 404) {
-                val fallback = postClaim(cleanUrl, "/api/link/claim")
-                responseCode = fallback.first
-                responseText = fallback.second
-            }
+            val (responseCode, responseText) = postClaim(cleanUrl, "/api/v1/link/claim")
 
             if (responseCode !in 200..299) {
                 val errMsg = runCatching { JSONObject(responseText).optString("error") }.getOrNull().orEmpty()
@@ -1499,10 +1494,10 @@ class DesktopAuraCoreRepository(
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
         val guarded = vault.get(guardKey)
         if (guarded != null) {
-            runCatching { guardedExchange(guarded, baseUrl, token, "DELETE", "/api/link/me", null) }
+            runCatching { guardedExchange(guarded, baseUrl, token, "DELETE", "/api/v1/link/me", null) }
         } else if (baseUrl.isNotBlank() && token.isNotBlank()) {
             runCatching {
-                val conn = openAuthenticated(URI("${baseUrl.trimEnd('/')}/api/link/me"), token).apply {
+                val conn = openAuthenticated(URI("${baseUrl.trimEnd('/')}/api/v1/link/me"), token).apply {
                     requestMethod = "DELETE"
                     connectTimeout = 5_000
                     readTimeout = 5_000
