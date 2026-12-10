@@ -312,6 +312,7 @@ private fun Shell(platform: AuraPlatform, startPage: String?, profileName: Strin
                                     selectedGenre = homeGenre, categoryScroll = homeCategoryScroll,
                                     selectGenre = { homeGenre = it }, myServices = myServices,
                                     layout = homeLayout, ampDesign = ampDesign,
+                                    openCollection = { name -> pluginCollectionPage(name, pluginPages)?.let { openPlugin(it); true } ?: false },
                                     auraAmp = amp?.takeIf {
                                         showAmpWidget && ampAvailability.installed && (!desktop || ampAvailability.playback != null)
                                     }, ampPlayback = ampAvailability.playback)

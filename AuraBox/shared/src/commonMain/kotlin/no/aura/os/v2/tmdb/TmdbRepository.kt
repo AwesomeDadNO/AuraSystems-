@@ -28,6 +28,9 @@ interface TmdbRepository {
     suspend fun upcoming(type: MediaType, from: String, through: String): TmdbResult<TmdbPage> =
         TmdbResult.Failure(TmdbError.NOT_CONFIGURED)
     suspend fun latestTv(page: Int = 1, today: String): TmdbResult<TmdbPage> = TmdbResult.Failure(TmdbError.NOT_CONFIGURED)
+    suspend fun homeDiscovery(type: MediaType, filters: Map<String, String>): TmdbResult<TmdbPage> =
+        TmdbResult.Failure(TmdbError.NOT_CONFIGURED)
+    suspend fun movieCollection(id: Int): TmdbResult<TmdbPage> = TmdbResult.Failure(TmdbError.NOT_CONFIGURED)
     suspend fun genreList(type: MediaType): Map<Int, String> = genres()
     /** Wall-clock time of the most recent successful TMDB response, or null if none yet. Display only (Settings → Connections). */
     val lastSuccessMs: Long?
@@ -104,6 +107,21 @@ class CachingTmdbRepository(
 
     override suspend fun latestTv(page: Int, today: String): TmdbResult<TmdbPage> =
         catalogue("/discover/tv", MediaType.TV, page, mapOf("sort_by" to "first_air_date.desc", "first_air_date.lte" to today, "include_null_first_air_dates" to "false"))
+
+    override suspend fun homeDiscovery(type: MediaType, filters: Map<String, String>) =
+        catalogue("/discover/${type.path}", type, 1, filters)
+
+    override suspend fun movieCollection(id: Int): TmdbResult<TmdbPage> {
+        if (!config.isConfigured) return TmdbResult.Failure(TmdbError.NOT_CONFIGURED)
+        val key = "collection|$id|$LANGUAGE"
+        lists.get(key)?.let { return TmdbResult.Ok(it) }
+        @Suppress("UNCHECKED_CAST")
+        return flights.run("C|$key") {
+            fetch("/collection/$id", mapOf("language" to LANGUAGE)) { root ->
+                TmdbParser.page(mapOf("results" to root.obj()?.get("parts")), MediaType.MOVIE)
+            }.also { if (it is TmdbResult.Ok) lists.put(key, it.value, TTL_DETAIL) }
+        } as TmdbResult<TmdbPage>
+    }
 
     private suspend fun catalogue(path: String, type: MediaType, page: Int, extra: Map<String, String>): TmdbResult<TmdbPage> {
         if (!config.isConfigured) return TmdbResult.Failure(TmdbError.NOT_CONFIGURED)

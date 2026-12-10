@@ -65,7 +65,7 @@ internal fun HomePage(
     catalog: Sections?, genres: Map<Int, String>, library: Library, onRetry: () -> Unit, open: (TmdbTitle) -> Unit,
     selectedGenre: Int = 0, categoryScroll: androidx.compose.foundation.lazy.LazyListState,
     selectGenre: (Int) -> Unit, myServices: MyServices, layout: HomeLayout,
-    ampDesign: AuraAmpWidgetDesign,
+    ampDesign: AuraAmpWidgetDesign, openCollection: ((String) -> Boolean)? = null,
     auraAmp: no.aura.box.AuraAmpCompanion? = null, ampPlayback: no.aura.box.AuraAmpWidgetState? = null,
 ) {
     val allMovies = titles(catalog?.movies)
@@ -78,6 +78,15 @@ internal fun HomePage(
     var editApps by remember { mutableStateOf(false) }
     if (editApps && apps != null) no.aura.box.HomeAppPicker(apps, favorites.ids, "Favorite apps", favorites::save) { editApps = false }
     val desktop = platform.device == Device.DESKTOP
+    val discovery = rememberHomeDiscovery(LocalProfileSettingsAccess.current, library.liked, discoveryHistory(platform.store))
+    val watchlist by produceState(emptyList<TmdbTitle>(), library.saved, desktop) {
+        value = if (desktop) coroutineScope {
+            library.saved.mapNotNull(TitleRef::parse).reversed().take(12).chunked(4).flatMap { batch ->
+                batch.map { ref -> async { (Catalog.details(ref) as? TmdbResult.Ok)?.value?.posterTitle() } }
+                    .mapNotNull { it.await() }
+            }
+        } else emptyList()
+    }
     val rows = no.aura.box.sharedHomeRows(platform, !desktop && auraAmp != null)
     val homeGenres = genreWheel(genres.filterKeys { it < 10759 || it == 10770 }, MediaType.MOVIE, LocalAnimeEnabled.current)
     val activeGenre = homeGenres.firstOrNull { it.id == selectedGenre }
@@ -165,6 +174,7 @@ internal fun HomePage(
             }
             return@PageColumn
         }
+        if (watchlist.isNotEmpty()) item("my-list") { HomePosters(watchlist, open, t("My List")) }
         for (row in arrangedRows) {
             if (row == no.aura.box.HomeRow.Music && musicAtTop) continue
             val items = when (row) {
@@ -179,10 +189,11 @@ internal fun HomePage(
                 no.aura.box.HomeRow.Apps -> if (apps != null) item(row.name) { no.aura.box.HomeAppsRow(apps, favorites) { editApps = true } }
                 no.aura.box.HomeRow.Continue -> if (extensions != null) item(row.name) { extensions.ContinueRow(open = open) }
                 no.aura.box.HomeRow.Music -> if (auraAmp != null) item(row.name) { no.aura.box.AuraAmpHomeWidget(auraAmp, ampPlayback) }
-                no.aura.box.HomeRow.Trending -> if (items.isNotEmpty()) item(row.name) { HomePosters(items, open) }
-                else -> if (items.isNotEmpty()) item(row.name) { ContentRow(t(row.label), items, portrait = false, open = open) }
+                no.aura.box.HomeRow.Trending -> if (items.isNotEmpty()) item(row.name) { HomePosters(items, open, t(row.label)) }
+                else -> if (items.isNotEmpty()) item(row.name) { ContentRow(t(row.label), items, portrait = desktop, open = open) }
             }
         }
+        discoveryRows(discovery, openCollection = openCollection, open = open)
         val failure = (catalog?.movies as? TmdbResult.Failure) ?: (catalog?.series as? TmdbResult.Failure)
         if (failure != null || heroes.isEmpty() && popular.isEmpty()) item("status") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

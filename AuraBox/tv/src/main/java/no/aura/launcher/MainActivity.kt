@@ -2,6 +2,7 @@ package no.aura.launcher
 
 import no.aura.box.AuraAmpWidgetDesign
 import no.aura.box.NavigationDesign
+import no.aura.box.ui.discoveryRows
 import no.aura.box.ui.AuraAppearance
 import no.aura.box.ui.AuraAppearanceTheme
 import no.aura.box.ui.LocalAuraAppearance
@@ -523,7 +524,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
     var focusHomeHero by remember { mutableStateOf(true) }
     val homeCategoryState = rememberLazyListState()
     val libraryState = rememberLazyListState()
-    fun resetPagePosition() {
+    fun resetPagePosition(focusContent: Boolean = true) {
         val state = when (page) {
             Destination.Home -> homeState
             Destination.Popular, Destination.ComingSoon, Destination.Shows, Destination.Movies, Destination.MediaServer -> libraryState
@@ -531,9 +532,11 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
         }
         if (state != null) scope.launch {
             state.scrollToItem(0)
-            withFrameNanos { }
-            runCatching { entry.requestFocus() }
-        } else runCatching { entry.requestFocus() }
+            if (focusContent) {
+                withFrameNanos { }
+                runCatching { entry.requestFocus() }
+            }
+        } else if (focusContent) runCatching { entry.requestFocus() }
     }
     val detailEntry = remember { FocusRequester() }
     var returnTarget by remember(page) { mutableStateOf(entry) }
@@ -562,6 +565,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         restoreAllAppsFocus = false
                         allAppsButton.requestFocus()
                     }
+                    menuItem != null -> Unit
                     page == Destination.Home && !allApps && pluginPage == null -> { focusHomeHero = true }
                     else -> entry.requestFocus()
                 }
@@ -799,7 +803,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         returnTarget = entry
                         page = Destination.Home
                         pluginKey = it.key
-                        scope.launch { withFrameNanos { }; returnToContent() }
+                        focusHomeHero = false
                     },
                     onNavigate = { destination ->
                         pluginKey = null
@@ -1075,6 +1079,10 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         entry.takeIf { choices.isEmpty() && heroes.isEmpty() && catalog == null },
                         onFocused = { returnTarget = it }, edit = { editingFavoriteApps = true })
                 }
+                val discovery = no.aura.box.rememberHomeDiscovery(
+                    !child && !pluginPolicy.restricted && genre == null, liked,
+                    continueWatching.mapNotNull { it.ref?.key },
+                )
                 val arrangedHomeRows = remember(homeLayout, homeRows) {
                     homeLayout.arranged(homeRows).filter { homeLayout.isShown(it, defaultHomeRow(it)) }
                 }
@@ -1165,6 +1173,18 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                                         if (row == HomeRow.Trending) selected = item
                                     }, portrait = true) { details = it }
                             }
+                        }
+                    }
+                    discoveryRows(discovery, onFocus = { returnTarget = it }, openCollection = { name ->
+                        no.aura.box.pluginCollectionPage(name, pluginPages)?.let {
+                            focusHomeHero = false
+                            pluginKey = it.key
+                            true
+                        } ?: false
+                    }) { title ->
+                        TitleRef.parse(title.ref.key)?.let { ref ->
+                            details = TmdbTitle(ref, title.title, title.overview, title.posterPath, title.backdropPath,
+                                title.date, title.voteAverage, title.voteCount, title.genreIds)
                         }
                     }
                     val failure = (catalog?.movies as? TmdbResult.Failure) ?: (catalog?.series as? TmdbResult.Failure)

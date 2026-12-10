@@ -22,6 +22,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -147,12 +150,13 @@ internal fun HomeCategories(
 }
 
 @Composable
-internal fun HomePosters(items: List<TmdbTitle>, open: (TmdbTitle) -> Unit, label: String = "") {
+internal fun HomePosters(items: List<TmdbTitle>, open: (TmdbTitle) -> Unit, label: String = "",
+    logo: String? = null, ranked: Boolean = false, onFocus: ((FocusRequester) -> Unit)? = null) {
     val width = LocalMetrics.current.posterWidth
     Shelf(label, spacing = 14.dp) {
-        itemsIndexed(items, key = { _, item -> item.ref.key }) { _, item ->
+        itemsIndexed(items, key = { _, item -> item.ref.key }) { index, item ->
             Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TitleCard(item, width, portrait = true) { open(item) }
+                TitleCard(item, width, portrait = true, logo = logo, rank = (index + 1).takeIf { ranked }, onFocus = onFocus) { open(item) }
                 Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -168,17 +172,31 @@ internal fun HomePosters(items: List<TmdbTitle>, open: (TmdbTitle) -> Unit, labe
 
 /** A poster (2:3) or backdrop (16:9) card. */
 @Composable
-internal fun TitleCard(item: TmdbTitle, width: Dp, portrait: Boolean, onClick: () -> Unit) {
+internal fun TitleCard(item: TmdbTitle, width: Dp, portrait: Boolean,
+    logo: String? = null, rank: Int? = null, onFocus: ((FocusRequester) -> Unit)? = null, onClick: () -> Unit) {
     val (source, lit) = rememberHighlight()
     val shape = RoundedCornerShape(20.dp)
+    val focus = if (onFocus == null) Modifier else {
+        val requester = remember { FocusRequester() }
+        Modifier.focusRequester(requester).onFocusChanged { if (it.isFocused) onFocus(requester) }
+    }
     Box(Modifier.width(width).height(if (portrait) width * 1.5f else width * 9f / 16f).clip(shape)
-        .background(SurfaceColor)
+        .background(SurfaceColor).then(focus)
         .hoverable(source).clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClickLabel = t("Open %s", item.title), onClick = onClick)
         .border(if (lit) 2.dp else 0.dp, if (lit) Color.White else Color.Transparent, shape),
         contentAlignment = Alignment.BottomStart) {
         val artwork = if (portrait) TmdbImages.url("w342", item.posterPath)
         else TmdbImages.url(TmdbImages.CARD_BACKDROP, item.backdropPath) ?: TmdbImages.url("w342", item.posterPath)
         AsyncImage(artwork, if (portrait && artwork != null) item.title else null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        logo?.let {
+            AsyncImage(it, null, Modifier.align(Alignment.TopEnd).padding(7.dp).size(27.dp)
+                .clip(RoundedCornerShape(6.dp)))
+        }
+        rank?.let {
+            Text(it.toString(), Modifier.align(Alignment.BottomStart).padding(8.dp)
+                .clip(RoundedCornerShape(8.dp)).background(Night.copy(alpha = .88f)).padding(horizontal = 8.dp),
+                fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+        }
         if (!portrait || artwork == null) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Night.copy(alpha = .95f)))))
             Text(item.title, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 15.sp,
@@ -189,11 +207,12 @@ internal fun TitleCard(item: TmdbTitle, width: Dp, portrait: Boolean, onClick: (
 
 /** A titled row of title cards. */
 @Composable
-internal fun ContentRow(label: String, items: List<TmdbTitle>, portrait: Boolean = true, open: (TmdbTitle) -> Unit) {
+internal fun ContentRow(label: String, items: List<TmdbTitle>, portrait: Boolean = true,
+    onFocus: ((FocusRequester) -> Unit)? = null, open: (TmdbTitle) -> Unit) {
     if (items.isEmpty()) return
     val width = if (portrait) LocalMetrics.current.posterWidth else LocalMetrics.current.backdropWidth
     Shelf(label, spacing = 14.dp) {
-        itemsIndexed(items, key = { _, item -> item.ref.key }) { _, item -> TitleCard(item, width, portrait) { open(item) } }
+        itemsIndexed(items, key = { _, item -> item.ref.key }) { _, item -> TitleCard(item, width, portrait, onFocus = onFocus) { open(item) } }
     }
 }
 
