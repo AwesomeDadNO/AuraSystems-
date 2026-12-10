@@ -14,6 +14,7 @@ private val I18nReleaseAlerts = mapOf(
     "Main profile" to arrayOf("Hovedprofil"),
     "Manage profiles" to arrayOf("Administrer profiler"),
     "Open AuraAmp" to arrayOf("Åpne AuraAmp"),
+    "Show AuraAmp widgets" to arrayOf("Vis AuraAmp-widgeter"),
     "Continue listening" to arrayOf("Fortsett å lytte"),
     "Pair another device for AuraSync or TV remote control." to arrayOf("Par en annen enhet for AuraSync eller TV-fjernstyring."),
     "Menu editor" to arrayOf("Tilpass menyen"),

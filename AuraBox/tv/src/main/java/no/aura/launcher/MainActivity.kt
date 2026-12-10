@@ -455,12 +455,12 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
     var personalSettings by remember { mutableStateOf(false) }
     val allowChildAnime = child && profiles.options(profiles.active).allowAnime
     val auraAmp = musicPlatform.auraAmp.takeIf { profiles.allowsMusic }
-    val ampAvailability = no.aura.box.rememberAuraAmp(auraAmp, showPlayback = owner)
-    val homeRows = buildList {
-        if (owner && ampAvailability.installed) add(HomeRow.Music)
-        addAll(listOf(HomeRow.Watchlist, HomeRow.Apps, HomeRow.Trending, HomeRow.New, HomeRow.Continue,
-            HomeRow.Movies, HomeRow.Series, HomeRow.Family, HomeRow.Animation))
-    }
+    val showAuraAmpWidgets = owner && homeLayout.isShown(HomeRow.Music)
+    val ampAvailability = no.aura.box.rememberAuraAmp(
+        auraAmp, showPlayback = showAuraAmpWidgets, retainLastPlayback = false,
+    )
+    val homeRows = listOf(HomeRow.Watchlist, HomeRow.Apps, HomeRow.Trending, HomeRow.New, HomeRow.Continue,
+        HomeRow.Movies, HomeRow.Series, HomeRow.Family, HomeRow.Animation)
     fun defaultHomeRow(row: HomeRow): Boolean = when (row) {
         HomeRow.Watchlist -> true
         HomeRow.Continue -> true
@@ -1054,7 +1054,6 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                 val arrangedHomeRows = remember(homeLayout, homeRows) {
                     homeLayout.arranged(homeRows).filter { homeLayout.isShown(it, defaultHomeRow(it)) }
                 }
-                val musicAtTop = auraAmp != null && arrangedHomeRows.firstOrNull() == HomeRow.Music
                 LazyColumn(
                     state = homeState,
                     modifier = Modifier.weight(1f),
@@ -1062,14 +1061,15 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                     contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
                 ) {
                     val popular = mostViewed(visibleMovies, visibleSeries, skip = emptyList())
-                    if (musicAtTop) item("auraamp-top") {
-                        no.aura.box.AuraAmpHomeWidget(auraAmp!!, ampAvailability.playback, Modifier.focusProperties { left = menu })
-                    }
                     if (favoriteAboveHero) item("favorite-apps") { favoriteRow() }
                     val firstPopulated = if (heroes.isNotEmpty() || popular.isNotEmpty()) 0 else -1
                     if (heroes.isNotEmpty() || genre != null) item(key = "home-hero") {
                         HomeHeroCarousel(heroes, homeGenres, menu, entry, { returnTarget = it }, homeState, liked, ::toggleFeaturedLike,
                             categoryFocus, compact = genre != null, emptyLabel = genre?.name) { details = it }
+                    }
+                    val ampPlayback = ampAvailability.playback
+                    if (showAuraAmpWidgets && auraAmp != null && ampPlayback != null) item("auraamp-companion") {
+                        no.aura.box.AuraAmpHomeWidget(auraAmp, ampPlayback, Modifier.focusProperties { left = menu })
                     }
                     if (HomeRow.Continue in arrangedHomeRows && continueWatching.isNotEmpty()) item("home-continue") {
                         ContinueRow(continueWatching, menu, { returnTarget = it }, ::openResume, landscape = true)
@@ -1116,7 +1116,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         return@LazyColumn
                     }
                     for (row in arrangedHomeRows) {
-                        if (row == HomeRow.Continue || row == HomeRow.Music && musicAtTop) continue
+                        if (row == HomeRow.Continue) continue
                         val items = when (row) {
                             HomeRow.Watchlist -> watchlist
                             HomeRow.Trending -> popular
@@ -1129,9 +1129,6 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         }
                         when (row) {
                             HomeRow.Apps -> if (!favoriteAboveHero) item("favorite-apps") { favoriteRow() }
-                            HomeRow.Music -> if (auraAmp != null) item("auraamp-companion") {
-                                no.aura.box.AuraAmpHomeWidget(auraAmp, ampAvailability.playback, Modifier.focusProperties { left = menu })
-                            }
                             else -> if (items.isNotEmpty()) item(row.name) {
                                 ContentRow(t(row.label), items, menu,
                                     entry.takeIf { row == HomeRow.Trending && choices.isEmpty() && heroes.isEmpty() },
@@ -1237,6 +1234,8 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
         tvEnabled = tvEnabled, canManageTvAccess = owner, setTvAccess = ::setTvAccess, openPlugins = openPluginSettings,
         onEditMenu = { editMenu = true },
         onEditHome = { editHome = true },
+        auraAmpWidgetsEnabled = showAuraAmpWidgets,
+        onToggleAuraAmpWidgets = { homeLayout.toggle(HomeRow.Music, HomeRow.Music.shown) },
         onEditFavoriteApps = { editingFavoriteApps = true },
         onApproveApps = if (owner) ({ approveApps = true }) else null,
         onLanguageChange = { musicPlatform.setLanguage(it, profiles.active) },

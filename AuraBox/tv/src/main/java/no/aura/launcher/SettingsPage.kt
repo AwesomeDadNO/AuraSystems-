@@ -75,6 +75,7 @@ internal fun SettingsPanel(
     playback: PlaybackSettings, tmdbConnected: Boolean, tvHistory: TvHistory, modules: ModuleSettings,
     tvEnabled: Boolean, canManageTvAccess: Boolean, setTvAccess: (Boolean) -> Unit, openPlugins: Boolean = false, onLanguageChange: (Language) -> Unit,
     onEditMenu: () -> Unit, onEditHome: () -> Unit, onEditFavoriteApps: () -> Unit, onApproveApps: (() -> Unit)?,
+    auraAmpWidgetsEnabled: Boolean, onToggleAuraAmpWidgets: (Boolean) -> Unit,
     weatherCity: String, onWeatherCityChange: (String) -> Unit, playbackOptions: @Composable () -> Unit,
     syncSettings: @Composable () -> Unit, localSyncSettings: @Composable () -> Unit, connectSettings: @Composable () -> Unit, auraStore: @Composable () -> Unit, plugins: @Composable () -> Unit, installedPluginCount: Int, close: () -> Unit,
 ) {
@@ -187,6 +188,9 @@ internal fun SettingsPanel(
                                     item { SettingsHeading(t("Interface & system")) }
                                     item { SettingsRow(t("Menu editor"), open = onEditMenu) }
                                     item { SettingsRow(t("Customize Home"), open = onEditHome) }
+                                    if (owner) item {
+                                        SettingsToggle(t("Show AuraAmp widgets"), auraAmpWidgetsEnabled, onToggleAuraAmpWidgets)
+                                    }
                                     item { SettingsRow(t("Favorite apps"), open = onEditFavoriteApps) }
                                     onApproveApps?.let { item { SettingsRow(t("Approved apps for children"), open = it) } }
                                     item {

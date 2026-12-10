@@ -86,8 +86,12 @@ fun auraAmpArtwork(raw: String?): String? = raw?.takeIf {
 data class AuraAmpAvailability(val installed: Boolean = false, val playback: AuraAmpWidgetState? = null)
 
 @Composable
-fun rememberAuraAmp(companion: AuraAmpCompanion?, showPlayback: Boolean = false): AuraAmpAvailability =
-    produceState(AuraAmpAvailability(), companion, showPlayback) {
+fun rememberAuraAmp(
+    companion: AuraAmpCompanion?,
+    showPlayback: Boolean = false,
+    retainLastPlayback: Boolean = true,
+): AuraAmpAvailability =
+    produceState(AuraAmpAvailability(), companion, showPlayback, retainLastPlayback) {
         value = AuraAmpAvailability()
         if (companion == null) return@produceState
         var lastRead = TimeSource.Monotonic.markNow()
@@ -95,7 +99,9 @@ fun rememberAuraAmp(companion: AuraAmpCompanion?, showPlayback: Boolean = false)
             val installed = readCompanion { companion.installed() } ?: value.installed
             val playback = if (installed && showPlayback) readCompanion { companion.widget() } else null
             if (playback != null) lastRead = TimeSource.Monotonic.markNow()
-            val previous = value.playback.takeIf { installed && showPlayback && lastRead.elapsedNow().inWholeSeconds < 6 }
+            val previous = value.playback.takeIf {
+                retainLastPlayback && installed && showPlayback && lastRead.elapsedNow().inWholeSeconds < 6
+            }
             value = AuraAmpAvailability(installed, playback ?: previous)
             delay(if (installed && showPlayback) 1_000L else 8_000L)
         }
