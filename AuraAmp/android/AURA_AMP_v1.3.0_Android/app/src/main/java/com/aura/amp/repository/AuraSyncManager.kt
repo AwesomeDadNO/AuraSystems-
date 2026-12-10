@@ -125,7 +125,7 @@ object AuraSyncManager {
     suspend fun fetchCoreInfo(baseUrl: String): Result<AuraCoreInfo> = withContext(Dispatchers.IO) {
         try {
             val cleanUrl = baseUrl.trim().trimEnd('/')
-            val conn = (URL("$cleanUrl/api/v1/link/info").openConnection() as HttpURLConnection).apply {
+            val conn = (AuraCoreTls.openProtected(URL("$cleanUrl/api/v1/link/info"))).apply {
                 requestMethod = "GET"
                 connectTimeout = 4000
                 readTimeout = 4000
@@ -363,6 +363,10 @@ object AuraSyncManager {
         lastPullAttemptAt = System.currentTimeMillis()
 
         try {
+            com.aura.amp.data.AuraSyncStore.migrateIfNeeded(appContext)
+            if (!UserPreferences.isAuraCoreConnected(appContext)) {
+                return@withContext Result.failure(SecurityException("Pinned HTTPS AuraCore pairing required"))
+            }
             val cleanUrl = baseUrl.trim().trimEnd('/')
 
             if (force || System.currentTimeMillis() - lastVersionCheckAt > 10 * 60_000L) {
@@ -375,9 +379,40 @@ object AuraSyncManager {
             val boundProfile = resolveAndBindProfile(appContext)
             val profileId = boundProfile?.profileId ?: UserPreferences.getAuraCoreProfileId(appContext)
 
+            // 1. Flush any offline queued mutations before pulling incremental deltas
+            flushPendingMutations(appContext, cleanUrl, token, profileId)
+
+            // 2. Pull incremental deltas via GET /api/v1/sync?profile_id=...&since_revision=<cursor>
+            val cursor = com.aura.amp.data.AuraSyncStore.lastRevision(appContext, profileId)
+            val deltaReq = no.aura.sdk.AuraSdkBridge.buildSyncDeltaRequest(
+                baseUrl = cleanUrl,
+                token = token,
+                profileId = profileId,
+                sinceRevision = if (cursor > 0L) cursor else null,
+                limit = 250,
+            ).getOrNull()
+            val deltaResp = if (deltaReq != null) {
+                val uri = java.net.URI(deltaReq.url)
+                val pathAndQuery = uri.rawPath + (uri.rawQuery?.let { "?$it" } ?: "")
+                httpGet(appContext, cleanUrl, pathAndQuery, token, profileId)
+            } else null
+
+            val deltaApplied = if (deltaResp != null && deltaResp.first in 200..299 && deltaResp.second.isNotBlank()) {
+                com.aura.amp.data.AuraSyncStore.applyDeltaResponse(appContext, profileId, deltaResp.second).getOrNull()
+            } else {
+                if (deltaResp?.first == 401 || deltaResp?.first == 403) {
+                    UserPreferences.markAuraCoreRevoked(appContext)
+                    return@withContext Result.failure(SecurityException("Unauthorized (HTTP ${deltaResp.first})"))
+                }
+                null
+            }
+
             val snapResp = httpGet(context, cleanUrl, "/api/auraconnect/snapshot", token, profileId)
             if (snapResp == null || snapResp.first !in 200..299 || snapResp.second.isBlank()) {
                 val code = snapResp?.first ?: 0
+                if (code == 401 || code == 403) {
+                    UserPreferences.markAuraCoreRevoked(appContext)
+                }
                 val msg = if (code == 403) "Ingen profiltilgang på AuraCore (HTTP 403)" else "AuraConnect sync feilet (HTTP $code)"
                 _syncStatus.value = _syncStatus.value.copy(message = msg)
                 return@withContext Result.failure(Exception(msg))
@@ -392,6 +427,9 @@ object AuraSyncManager {
                     sourceDeviceId = "auraamp-android",
                     core = CoreBundle(activeProfileId = profileId, profiles = emptyList()),
                 )
+            if (canonicalProfileId(remoteSnapshot.core.activeProfileId) != profileId) {
+                return@withContext Result.failure(SecurityException("Cross-profile snapshot rejected"))
+            }
             lastSnapshot = remoteSnapshot
 
             // Sync Deezer ARL atomically from active profile in AuraSnapshot
@@ -440,11 +478,85 @@ object AuraSyncManager {
                 )
             }
 
-            // Parse `amp_library` pocket from AuraSnapshot.modules
+            // Parse authoritative `sync_state` AND `amp_library` pocket from AuraSnapshot.modules
             val remoteLikes = mutableListOf<Track>()
             val remotePlaylists = mutableListOf<Playlist>()
             val remoteTracksMap = mutableMapOf<String, List<Track>>()
             val remoteFollows = mutableListOf<FollowedArtist>()
+            val remoteDeletedPlaylistIds = linkedSetOf<String>()
+
+            val rawSnapRoot = runCatching { JSONObject(snapResp.second) }.getOrNull()
+            val syncStateJson = rawSnapRoot?.optJSONObject("modules")?.optJSONObject("sync_state")
+            if (syncStateJson != null) {
+                val favs = syncStateJson.optJSONArray("favorites") ?: JSONArray()
+                for (i in 0 until favs.length()) {
+                    val f = favs.optJSONObject(i) ?: continue
+                    if (!f.optBoolean("liked", true)) continue
+                    val eid = f.optString("entity_id").ifBlank { f.optString("entityId") }
+                    if (eid.isBlank()) continue
+                    val fullId = if (eid.startsWith("amc:") || eid.startsWith("deezer:") || eid.startsWith("local:")) eid else "amc:$eid"
+                    if (remoteLikes.none { it.id == fullId }) {
+                        remoteLikes.add(
+                            buildSyncedTrack(
+                                rawId = fullId,
+                                title = f.optString("title"),
+                                artist = f.optString("artist"),
+                                album = "",
+                                rawCover = "",
+                                durationMs = 0L,
+                                liked = true,
+                            )
+                        )
+                    }
+                }
+                val pls = syncStateJson.optJSONArray("playlists") ?: JSONArray()
+                for (i in 0 until pls.length()) {
+                    val pl = pls.optJSONObject(i) ?: continue
+                    val plId = pl.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    if (pl.optBoolean("deleted", false)) {
+                        remoteDeletedPlaylistIds.add(plId)
+                        continue
+                    }
+                    val itemsArr = pl.optJSONArray("items") ?: JSONArray()
+                    val ordered = (0 until itemsArr.length()).mapNotNull { idx ->
+                        val it = itemsArr.optJSONObject(idx) ?: return@mapNotNull null
+                        val mid = it.optString("media_id").ifBlank { it.optString("id") }
+                        if (mid.isBlank()) return@mapNotNull null
+                        val fullId = if (mid.startsWith("amc:") || mid.startsWith("deezer:") || mid.startsWith("local:")) mid else "amc:$mid"
+                        it.optInt("position", idx) to buildSyncedTrack(
+                            rawId = fullId,
+                            title = it.optString("title"),
+                            artist = it.optString("artist"),
+                            album = it.optString("album"),
+                            rawCover = "",
+                            durationMs = it.optLong("duration_ms", 0L),
+                            liked = false,
+                        )
+                    }.sortedBy { it.first }.map { it.second }
+                    val name = pl.optString("title").ifBlank { "Spilleliste" }
+                    val desc = pl.optString("description", "")
+                    remotePlaylists.add(
+                        Playlist(
+                            id = plId,
+                            name = name,
+                            subtitle = if (desc.isNotBlank()) desc else "${ordered.size} ${if (ordered.size == 1) "Song" else "Songs"}",
+                            trackCount = ordered.size,
+                            coverUrl = ordered.firstOrNull()?.coverUrl.orEmpty(),
+                        )
+                    )
+                    remoteTracksMap[plId] = ordered
+                }
+            }
+            deltaApplied?.let { delta ->
+                remoteDeletedPlaylistIds.addAll(delta.playlistDeletes)
+                delta.likedTracks.forEach { tr -> if (remoteLikes.none { it.id == tr.id }) remoteLikes.add(tr) }
+                delta.updatedPlaylists.forEach { (pl, trs) ->
+                    if (remotePlaylists.none { it.id == pl.id }) {
+                        remotePlaylists.add(pl)
+                        remoteTracksMap[pl.id] = trs
+                    }
+                }
+            }
 
             val ampLibraryEl = remoteSnapshot.modules[MODULE_KEY_AMP_LIBRARY] as? JsonObject
             val profilePocket = (ampLibraryEl?.get("byProfile") as? JsonObject)?.get(profileId) as? JsonObject
@@ -518,8 +630,9 @@ object AuraSyncManager {
                 }
             }
 
-            // Bidirectional merge into local managers
+            // Bidirectional merge into local managers (propagating deletes/tombstones before merging)
             val (unsentLikes, unsentPlaylists, unsentFollows) = withContext(Dispatchers.Main) {
+                PlaylistManager.removePlaylistsById(appContext, remoteDeletedPlaylistIds + com.aura.amp.data.AuraSyncStore.deletedPlaylistIds(appContext, profileId), profileId)
                 val uLikes = PlaylistManager.mergeRemoteLikes(appContext, remoteLikes, profileId)
                 val uPlaylists = PlaylistManager.mergeRemotePlaylists(appContext, remotePlaylists, remoteTracksMap, profileId)
                 val uFollows = FollowManager.mergeRemote(appContext, remoteFollows, profileId)
@@ -882,28 +995,69 @@ object AuraSyncManager {
     }
 
     fun syncLike(context: Context, track: Track, isLiked: Boolean) {
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        com.aura.amp.data.AuraSyncStore.recordLike(context, pid, track, isLiked)
         scheduleDebouncedPush(context)
     }
 
     fun syncFollow(context: Context, artist: FollowedArtist, following: Boolean) {
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        com.aura.amp.data.AuraSyncStore.recordFollow(context, pid, artist, following)
         scheduleDebouncedPush(context)
     }
 
     fun syncPlaylist(context: Context, playlist: Playlist, isDelete: Boolean = false) {
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        com.aura.amp.data.AuraSyncStore.recordPlaylist(context, pid, playlist, isDelete)
         scheduleDebouncedPush(context)
     }
 
     fun syncPlaylistItem(context: Context, playlistId: String, track: Track, isDelete: Boolean = false) {
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        com.aura.amp.data.AuraSyncStore.recordPlaylistItem(context, pid, playlistId, track, isDelete)
         scheduleDebouncedPush(context)
     }
 
     fun syncPlaylistTracks(context: Context, playlistId: String, tracks: List<Track>) {
         if (tracks.isEmpty()) return
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        tracks.forEach { tr ->
+            com.aura.amp.data.AuraSyncStore.recordPlaylistItem(context, pid, playlistId, tr, isDelete = false)
+        }
         scheduleDebouncedPush(context)
     }
 
     fun syncProgress(context: Context, track: Track, positionMs: Long, durationMs: Long, status: String = "PLAYING") {
-        // Playback progress is broadcast live over AuraPlay (`play.state`) via AuraConnectManager.
+        val pid = UserPreferences.getAuraCoreProfileId(context)
+        com.aura.amp.data.AuraSyncStore.recordProgress(context, pid, track, positionMs, durationMs, status)
+    }
+
+    private suspend fun flushPendingMutations(context: Context, cleanUrl: String, token: String, profileId: String) {
+        val pending = com.aura.amp.data.AuraSyncStore.pendingMutations(context, profileId)
+        if (pending.isEmpty()) return
+        val devId = UserPreferences.getOrCreateAuraCoreDeviceId(context)
+        for (mut in pending) {
+            val ok = if (mut.entityType == "progress") {
+                httpSendRaw(context, cleanUrl, "/api/v1/sync/progress", "POST", token, mut.profileId, mut.payloadJson)
+            } else {
+                val req = no.aura.sdk.AuraSdkBridge.buildSyncDispatchRequest(
+                    baseUrl = cleanUrl,
+                    token = token,
+                    profileId = mut.profileId,
+                    deviceId = devId,
+                    module = mut.module,
+                    action = mut.action,
+                    payloadJson = mut.payloadJson,
+                    timestampMs = mut.timestampMs,
+                ).getOrNull() ?: continue
+                httpSendRaw(context, cleanUrl, "/api/auraconnect/dispatch", "POST", token, mut.profileId, req.bodyJson)
+            }
+            if (ok) {
+                com.aura.amp.data.AuraSyncStore.acknowledgeMutation(context, mut.profileId, mut.id)
+            } else {
+                break
+            }
+        }
     }
 
     /** Admin-only manual system backup: pushes full snapshot and triggers AuraCore system backup. */

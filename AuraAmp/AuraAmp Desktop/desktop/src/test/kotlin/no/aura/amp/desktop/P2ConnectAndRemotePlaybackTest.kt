@@ -168,6 +168,7 @@ class P2ConnectAndRemotePlaybackTest {
             assertTrue(ctrlPlay.sendCommand("recv-tv-1", PlayCommand(PlayAction.QUEUE_ADD, item = PlayMediaItem("t4", "Track Next", "Artist D"), playNext = true)))
             assertTrue(ctrlPlay.sendCommand("recv-tv-1", PlayCommand(PlayAction.QUEUE_MOVE, fromIndex = 1, toIndex = 3)))
             assertTrue(ctrlPlay.sendCommand("recv-tv-1", PlayCommand(PlayAction.QUEUE_REMOVE, fromIndex = 2)))
+            delay(80)
             assertTrue(
                 ctrlPlay.cast(
                     "recv-tv-1",

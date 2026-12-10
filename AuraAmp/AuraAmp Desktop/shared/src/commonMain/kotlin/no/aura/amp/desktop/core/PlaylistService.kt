@@ -22,6 +22,7 @@ interface PlaylistStore {
     fun removeTrack(playlistId: String, trackId: String)
     fun updateTrackMetadata(trackId: String, title: String, artist: String, album: String) = Unit
     fun mergeRemote(remote: List<UserPlaylist>)
+    fun removePlaylistsById(ids: Set<String>) = Unit
 }
 
 class InMemoryPlaylistStore(
@@ -86,6 +87,11 @@ class InMemoryPlaylistStore(
         val byId = _playlists.value.associateBy { it.id }.toMutableMap()
         remote.forEach { byId[it.id] = it }
         _playlists.value = byId.values.toList()
+    }
+
+    override fun removePlaylistsById(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        _playlists.value = _playlists.value.filterNot { it.id in ids }
     }
 }
 

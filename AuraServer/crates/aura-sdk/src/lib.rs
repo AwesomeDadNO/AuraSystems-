@@ -198,4 +198,65 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn test_p3_p4_sync_conflict_and_music_builders() {
+        assert_eq!(
+            resolve_sync_conflict(5, 1000, false, "dev-a", 6, 900, false, "dev-b").winner,
+            SyncConflictWinner::Remote
+        );
+        assert_eq!(
+            resolve_sync_conflict(6, 1200, false, "dev-a", 6, 1100, true, "dev-b").winner,
+            SyncConflictWinner::Local
+        );
+        assert_eq!(
+            resolve_sync_conflict(6, 1200, false, "dev-a", 6, 1200, true, "dev-a").winner,
+            SyncConflictWinner::Remote
+        );
+
+        let secure = AuraSdkClient::new_secure("https://192.168.1.10:8443")
+            .expect("https client")
+            .with_token("ac_tok_sync");
+
+        let delta = secure
+            .build_sync_delta_request("p_admin", Some(12), 250)
+            .expect("delta");
+        assert!(delta
+            .url
+            .ends_with("/api/v1/sync?profile_id=p_admin&limit=250&since_revision=12"));
+        assert_eq!(
+            delta.headers.get("X-Profile-ID").map(String::as_str),
+            Some("p_admin")
+        );
+
+        let dispatch = secure
+            .build_sync_dispatch_request(
+                "p_admin",
+                "dev-1",
+                "sync",
+                "like",
+                r#"{"entityId":"tr_1","liked":true}"#,
+                1765276200000,
+            )
+            .expect("dispatch");
+        assert!(dispatch.url.ends_with("/api/auraconnect/dispatch"));
+        let env: Envelope = serde_json::from_str(dispatch.body_json.as_deref().unwrap()).unwrap();
+        assert_eq!(env.module, "sync");
+        assert_eq!(env.action, "like");
+
+        let lib_tracks = secure
+            .build_library_tracks_request(Some("Sleep Token"), Some("Metal"), 50, 100)
+            .expect("tracks");
+        assert!(lib_tracks
+            .url
+            .contains("/api/library/tracks?limit=50&offset=100"));
+
+        let lib_stream = secure
+            .build_library_stream_request("tr_123", Some("bytes=0-65535"))
+            .expect("stream");
+        assert_eq!(
+            lib_stream.headers.get("Range").map(String::as_str),
+            Some("bytes=0-65535")
+        );
+    }
 }

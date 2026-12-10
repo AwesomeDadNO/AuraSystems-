@@ -253,6 +253,84 @@ pub fn prioritize_endpoints(endpoints: &[String]) -> Vec<String> {
     ranked.into_iter().map(|(_, _, url)| url).collect()
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncConflictWinner {
+    Local,
+    Remote,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncConflictResult {
+    pub winner: SyncConflictWinner,
+    pub reason: &'static str,
+}
+
+/// Deterministic AuraSync V1 conflict resolution:
+/// higher `revision` -> higher `updated_at_ms` -> tombstone (`deleted == true`) -> higher `device_id`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_sync_conflict(
+    local_rev: i64,
+    local_ts_ms: i64,
+    local_deleted: bool,
+    local_device_id: &str,
+    remote_rev: i64,
+    remote_ts_ms: i64,
+    remote_deleted: bool,
+    remote_device_id: &str,
+) -> SyncConflictResult {
+    if remote_rev != local_rev {
+        return if remote_rev > local_rev {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Remote,
+                reason: "higher_revision",
+            }
+        } else {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Local,
+                reason: "higher_revision",
+            }
+        };
+    }
+    if remote_ts_ms != local_ts_ms {
+        return if remote_ts_ms > local_ts_ms {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Remote,
+                reason: "newer_timestamp",
+            }
+        } else {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Local,
+                reason: "newer_timestamp",
+            }
+        };
+    }
+    if remote_deleted != local_deleted {
+        return if remote_deleted {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Remote,
+                reason: "tombstone_precedence",
+            }
+        } else {
+            SyncConflictResult {
+                winner: SyncConflictWinner::Local,
+                reason: "tombstone_precedence",
+            }
+        };
+    }
+    if remote_device_id.trim() > local_device_id.trim() {
+        SyncConflictResult {
+            winner: SyncConflictWinner::Remote,
+            reason: "device_id_tiebreak",
+        }
+    } else {
+        SyncConflictResult {
+            winner: SyncConflictWinner::Local,
+            reason: "device_id_tiebreak",
+        }
+    }
+}
+
 pub fn negotiate_server_info(info: &LinkInfoResponse) -> Result<NegotiatedCapabilities, SdkError> {
     if info.api != SDK_PROTOCOL_VERSION {
         return Err(SdkError::IncompatibleProtocol {

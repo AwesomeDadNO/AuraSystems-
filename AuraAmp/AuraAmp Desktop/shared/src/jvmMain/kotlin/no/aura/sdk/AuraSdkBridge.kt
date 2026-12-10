@@ -71,7 +71,70 @@ interface AuraSdkNative : Library {
     fun aura_sdk_build_remote_stream_request_json(baseUrl: String, token: String, lastEventId: String?): Pointer?
     fun aura_sdk_next_reconnect_delay_ms(attempt: Int, baseMs: Long, maxMs: Long): Long
     fun aura_sdk_prioritize_endpoints_json(endpointsJson: String): Pointer?
+    fun aura_sdk_resolve_sync_conflict_json(
+        localRev: Long,
+        localTsMs: Long,
+        localDeleted: Int,
+        localDeviceId: String?,
+        remoteRev: Long,
+        remoteTsMs: Long,
+        remoteDeleted: Int,
+        remoteDeviceId: String?,
+    ): Pointer?
+    fun aura_sdk_build_sync_snapshot_get_request_json(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+    ): Pointer?
+    fun aura_sdk_build_sync_delta_request_json(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+        sinceRevision: Long,
+        limit: Int,
+    ): Pointer?
+    fun aura_sdk_build_sync_dispatch_request_json(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+        deviceId: String,
+        module: String,
+        action: String,
+        payloadJson: String?,
+        timestampMs: Long,
+    ): Pointer?
+    fun aura_sdk_build_profile_state_request_json(
+        baseUrl: String,
+        token: String,
+        profileId: String,
+    ): Pointer?
+    fun aura_sdk_build_library_tracks_request_json(
+        baseUrl: String,
+        token: String,
+        query: String?,
+        genre: String?,
+        limit: Int,
+        offset: Int,
+    ): Pointer?
+    fun aura_sdk_build_library_albums_request_json(
+        baseUrl: String,
+        token: String,
+        sort: String?,
+        limit: Int,
+        offset: Int,
+    ): Pointer?
+    fun aura_sdk_build_library_stream_request_json(
+        baseUrl: String,
+        token: String,
+        trackId: String,
+        rangeHeader: String?,
+    ): Pointer?
 }
+
+data class SdkSyncConflictResult(
+    val remoteWins: Boolean,
+    val reason: String,
+)
 
 enum class SdkConnectionState {
     DISCONNECTED,
@@ -636,6 +699,281 @@ object AuraSdkBridge {
         }
         val arr = JSONArray(raw)
         return List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+    }
+
+    fun resolveSyncConflict(
+        localRev: Long,
+        localTsMs: Long,
+        localDeleted: Boolean,
+        localDeviceId: String,
+        remoteRev: Long,
+        remoteTsMs: Long,
+        remoteDeleted: Boolean,
+        remoteDeviceId: String,
+    ): SdkSyncConflictResult {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(
+                native,
+                native.aura_sdk_resolve_sync_conflict_json(
+                    localRev,
+                    localTsMs,
+                    if (localDeleted) 1 else 0,
+                    localDeviceId,
+                    remoteRev,
+                    remoteTsMs,
+                    if (remoteDeleted) 1 else 0,
+                    remoteDeviceId,
+                ),
+            )
+        } else {
+            val (winner, reason) = when {
+                remoteRev != localRev -> (if (remoteRev > localRev) "remote" else "local") to "higher_revision"
+                remoteTsMs != localTsMs -> (if (remoteTsMs > localTsMs) "remote" else "local") to "newer_timestamp"
+                remoteDeleted != localDeleted -> (if (remoteDeleted) "remote" else "local") to "tombstone_precedence"
+                remoteDeviceId.trim() > localDeviceId.trim() -> "remote" to "device_id_tiebreak"
+                else -> "local" to "device_id_tiebreak"
+            }
+            JSONObject().put("winner", winner).put("reason", reason).toString()
+        }
+        val obj = JSONObject(raw)
+        return SdkSyncConflictResult(
+            remoteWins = obj.optString("winner").equals("remote", ignoreCase = true),
+            reason = obj.optString("reason", "fallback"),
+        )
+    }
+
+    fun buildSyncSnapshotGetRequest(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(native, native.aura_sdk_build_sync_snapshot_get_request_json(baseUrl, token, profileId))
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val headers = JSONObject()
+                .put("Accept", "application/json")
+                .put("Authorization", "Bearer ${token.trim()}")
+            if (!profileId.isNullOrBlank()) headers.put("X-Profile-ID", profileId.trim())
+            JSONObject()
+                .put("method", "GET")
+                .put("url", "$trimmedBase/api/auraconnect/snapshot")
+                .put("headers", headers)
+                .put("body_json", JSONObject.NULL)
+                .toString()
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildSyncDeltaRequest(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+        sinceRevision: Long? = null,
+        limit: Int = 250,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(
+                native,
+                native.aura_sdk_build_sync_delta_request_json(
+                    baseUrl,
+                    token,
+                    profileId,
+                    sinceRevision ?: -1L,
+                    limit.coerceIn(1, 500),
+                ),
+            )
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val pid = profileId.orEmpty().trim()
+            val encPid = java.net.URLEncoder.encode(pid, "UTF-8")
+            val bounded = limit.coerceIn(1, 500)
+            val revPart = sinceRevision?.takeIf { it >= 0L }?.let { "&since_revision=$it" }.orEmpty()
+            val headers = JSONObject()
+                .put("Accept", "application/json")
+                .put("Authorization", "Bearer ${token.trim()}")
+            if (pid.isNotBlank()) headers.put("X-Profile-ID", pid)
+            JSONObject()
+                .put("method", "GET")
+                .put("url", "$trimmedBase/api/v1/sync?profile_id=$encPid&limit=$bounded$revPart")
+                .put("headers", headers)
+                .put("body_json", JSONObject.NULL)
+                .toString()
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildSyncDispatchRequest(
+        baseUrl: String,
+        token: String,
+        profileId: String?,
+        deviceId: String,
+        module: String,
+        action: String,
+        payloadJson: String,
+        timestampMs: Long = System.currentTimeMillis(),
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(
+                native,
+                native.aura_sdk_build_sync_dispatch_request_json(
+                    baseUrl,
+                    token,
+                    profileId,
+                    deviceId,
+                    module,
+                    action,
+                    payloadJson,
+                    timestampMs,
+                ),
+            )
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val pid = profileId.orEmpty().trim()
+            val headers = JSONObject()
+                .put("Accept", "application/json")
+                .put("Content-Type", "application/json")
+                .put("Authorization", "Bearer ${token.trim()}")
+            if (pid.isNotBlank()) headers.put("X-Profile-ID", pid)
+            val env = JSONObject()
+                .put("id", "env_${timestampMs}_${action.trim()}")
+                .put("timestamp", timestampMs)
+                .put("senderId", deviceId.trim())
+                .put("targetId", "core")
+                .put("module", module.trim())
+                .put("action", action.trim())
+                .put("payload", JSONObject(payloadJson))
+            JSONObject()
+                .put("method", "POST")
+                .put("url", "$trimmedBase/api/auraconnect/dispatch")
+                .put("headers", headers)
+                .put("body_json", env.toString())
+                .toString()
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildProfileStateRequest(
+        baseUrl: String,
+        token: String,
+        profileId: String,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(native, native.aura_sdk_build_profile_state_request_json(baseUrl, token, profileId))
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val pid = profileId.trim()
+            require(pid.isNotEmpty()) { "profile_id is required" }
+            val enc = java.net.URLEncoder.encode(pid, "UTF-8")
+            JSONObject()
+                .put("method", "GET")
+                .put("url", "$trimmedBase/api/v1/profiles/$enc/state")
+                .put(
+                    "headers",
+                    JSONObject()
+                        .put("Accept", "application/json")
+                        .put("Authorization", "Bearer ${token.trim()}")
+                        .put("X-Profile-ID", pid),
+                )
+                .put("body_json", JSONObject.NULL)
+                .toString()
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildLibraryTracksRequest(
+        baseUrl: String,
+        token: String,
+        query: String? = null,
+        genre: String? = null,
+        limit: Int = 500,
+        offset: Int = 0,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(
+                native,
+                native.aura_sdk_build_library_tracks_request_json(
+                    baseUrl,
+                    token,
+                    query,
+                    genre,
+                    limit.coerceIn(1, 500),
+                    offset.coerceAtLeast(0),
+                ),
+            )
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val sb = StringBuilder("$trimmedBase/api/library/tracks?limit=${limit.coerceIn(1, 500)}&offset=${offset.coerceAtLeast(0)}")
+            if (!query.isNullOrBlank()) sb.append("&q=").append(java.net.URLEncoder.encode(query.trim(), "UTF-8"))
+            if (!genre.isNullOrBlank()) sb.append("&genre=").append(java.net.URLEncoder.encode(genre.trim(), "UTF-8"))
+            buildSecureGetJsonFallback(baseUrl, token, sb.toString().removePrefix(trimmedBase))
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildLibraryAlbumsRequest(
+        baseUrl: String,
+        token: String,
+        sort: String? = "recent",
+        limit: Int = 500,
+        offset: Int = 0,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(
+                native,
+                native.aura_sdk_build_library_albums_request_json(
+                    baseUrl,
+                    token,
+                    sort,
+                    limit.coerceIn(1, 500),
+                    offset.coerceAtLeast(0),
+                ),
+            )
+        } else {
+            val s = sort?.trim()?.takeIf { it.isNotBlank() } ?: "recent"
+            val encSort = java.net.URLEncoder.encode(s, "UTF-8")
+            buildSecureGetJsonFallback(
+                baseUrl,
+                token,
+                "/api/library/albums?sort=$encSort&limit=${limit.coerceIn(1, 500)}&offset=${offset.coerceAtLeast(0)}",
+            )
+        }
+        parseDescriptorOrThrow(raw)
+    }
+
+    fun buildLibraryStreamRequest(
+        baseUrl: String,
+        token: String,
+        trackId: String,
+        rangeHeader: String? = null,
+    ): Result<SdkHttpRequestDescriptor> = runCatching {
+        val native = nativeInstance()
+        val raw = if (native != null) {
+            takeAndFree(native, native.aura_sdk_build_library_stream_request_json(baseUrl, token, trackId, rangeHeader))
+        } else {
+            val trimmedBase = requireSecureHttps(baseUrl, token)
+            val tid = trackId.trim()
+            require(tid.isNotEmpty()) { "track_id is required" }
+            val enc = java.net.URLEncoder.encode(tid, "UTF-8")
+            val headers = JSONObject()
+                .put("Accept", "application/json")
+                .put("Authorization", "Bearer ${token.trim()}")
+            if (!rangeHeader.isNullOrBlank()) headers.put("Range", rangeHeader.trim())
+            JSONObject()
+                .put("method", "GET")
+                .put("url", "$trimmedBase/api/library/stream/$enc")
+                .put("headers", headers)
+                .put("body_json", JSONObject.NULL)
+                .toString()
+        }
+        parseDescriptorOrThrow(raw)
     }
 
     private fun requireSecureHttps(baseUrl: String, token: String): String {

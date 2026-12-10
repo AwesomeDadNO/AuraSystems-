@@ -66,6 +66,64 @@ char *aura_sdk_build_remote_stream_request_json(
 );
 uint64_t aura_sdk_next_reconnect_delay_ms(uint32_t attempt, uint64_t base_ms, uint64_t max_ms);
 char *aura_sdk_prioritize_endpoints_json(const char *endpoints_json);
+char *aura_sdk_resolve_sync_conflict_json(
+    int64_t local_rev,
+    int64_t local_ts_ms,
+    int32_t local_deleted,
+    const char *local_device_id,
+    int64_t remote_rev,
+    int64_t remote_ts_ms,
+    int32_t remote_deleted,
+    const char *remote_device_id
+);
+char *aura_sdk_build_sync_snapshot_get_request_json(
+    const char *base_url,
+    const char *token,
+    const char *profile_id
+);
+char *aura_sdk_build_sync_delta_request_json(
+    const char *base_url,
+    const char *token,
+    const char *profile_id,
+    int64_t since_revision,
+    uint32_t limit
+);
+char *aura_sdk_build_sync_dispatch_request_json(
+    const char *base_url,
+    const char *token,
+    const char *profile_id,
+    const char *device_id,
+    const char *module,
+    const char *action,
+    const char *payload_json,
+    int64_t timestamp_ms
+);
+char *aura_sdk_build_profile_state_request_json(
+    const char *base_url,
+    const char *token,
+    const char *profile_id
+);
+char *aura_sdk_build_library_tracks_request_json(
+    const char *base_url,
+    const char *token,
+    const char *query,
+    const char *genre,
+    uint32_t limit,
+    uint32_t offset
+);
+char *aura_sdk_build_library_albums_request_json(
+    const char *base_url,
+    const char *token,
+    const char *sort,
+    uint32_t limit,
+    uint32_t offset
+);
+char *aura_sdk_build_library_stream_request_json(
+    const char *base_url,
+    const char *token,
+    const char *track_id,
+    const char *range_header
+);
 
 #ifdef __cplusplus
 }

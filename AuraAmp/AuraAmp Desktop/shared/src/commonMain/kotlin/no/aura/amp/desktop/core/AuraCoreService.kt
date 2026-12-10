@@ -80,6 +80,7 @@ data class AuraCoreLibraryData(
     val followedArtists: List<FollowedArtist>,
     val remoteProfiles: List<UserProfile>,
     val musicVideos: List<MusicVideoItem> = emptyList(),
+    val deletedPlaylistIds: Set<String> = emptySet(),
     val connectionInfo: AuraCoreConnectionInfo,
 )
 
@@ -110,6 +111,7 @@ interface AuraCoreRepository {
     suspend fun syncProfile(profile: UserProfile)
     suspend fun pushSnapshot(snapshot: AuraSnapshot): Boolean = false
     suspend fun pullSnapshot(): AuraSnapshot? = null
+    suspend fun reconcileSync(): Result<Unit> = Result.success(Unit)
     suspend fun createSystemBackup(snapshot: AuraSnapshot): Result<String> = Result.failure(UnsupportedOperationException("Not connected"))
     suspend fun observeEvents(onLibraryUpdated: () -> Unit)
     suspend fun unpair()

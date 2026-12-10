@@ -123,6 +123,16 @@ class DesktopPlaylistStore(
         saveToDisk(_playlists.value)
     }
 
+    @Synchronized
+    override fun removePlaylistsById(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val next = _playlists.value.filterNot { it.id in ids }
+        if (next.size != _playlists.value.size) {
+            _playlists.value = next
+            saveToDisk(next)
+        }
+    }
+
     private fun loadFromDisk(): List<UserPlaylist> {
         if (!file.isFile) return defaultSamplePlaylists()
         return runCatching {

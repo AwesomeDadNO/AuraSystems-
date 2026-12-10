@@ -1,6 +1,6 @@
 use crate::protocol::{
-    AuraSnapshot, CertRenewRequest, JarvisChatRequest, LinkClaimRequest, RemoteCommandRequest,
-    SdkError, SmartHubCommandRequest,
+    AuraSnapshot, CertRenewRequest, Envelope, JarvisChatRequest, LinkClaimRequest,
+    RemoteCommandRequest, SdkError, SmartHubCommandRequest,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -324,6 +324,184 @@ impl AuraSdkClient {
         Ok(HttpRequestDescriptor {
             method: "GET".to_string(),
             url: format!("{}/api/v1/remote/stream", self.base_url),
+            headers: h,
+            body_json: None,
+        })
+    }
+
+    pub fn build_sync_snapshot_get_request(
+        &self,
+        profile_id: &str,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let mut h = self.base_headers();
+        let pid = profile_id.trim();
+        if !pid.is_empty() {
+            h.insert("X-Profile-ID".to_string(), pid.to_string());
+        }
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/auraconnect/snapshot", self.base_url),
+            headers: h,
+            body_json: None,
+        })
+    }
+
+    pub fn build_sync_delta_request(
+        &self,
+        profile_id: &str,
+        since_revision: Option<i64>,
+        limit: usize,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let mut h = self.base_headers();
+        let pid = profile_id.trim();
+        if !pid.is_empty() {
+            h.insert("X-Profile-ID".to_string(), pid.to_string());
+        }
+        let encoded_pid: String = url::form_urlencoded::byte_serialize(pid.as_bytes()).collect();
+        let bounded_limit = limit.clamp(1, 500);
+        let mut url = format!(
+            "{}/api/v1/sync?profile_id={}&limit={}",
+            self.base_url, encoded_pid, bounded_limit
+        );
+        if let Some(rev) = since_revision.filter(|r| *r >= 0) {
+            url.push_str(&format!("&since_revision={}", rev));
+        }
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url,
+            headers: h,
+            body_json: None,
+        })
+    }
+
+    pub fn build_sync_dispatch_request(
+        &self,
+        profile_id: &str,
+        device_id: &str,
+        module: &str,
+        action: &str,
+        payload_json: &str,
+        timestamp_ms: i64,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let mut h = self.base_headers();
+        h.insert("Content-Type".to_string(), "application/json".to_string());
+        let pid = profile_id.trim();
+        if !pid.is_empty() {
+            h.insert("X-Profile-ID".to_string(), pid.to_string());
+        }
+        let payload: serde_json::Value = serde_json::from_str(payload_json)?;
+        let env = Envelope {
+            id: format!("env_{}_{}", timestamp_ms, action.trim()),
+            timestamp: timestamp_ms,
+            sender_id: device_id.trim().to_string(),
+            target_id: "core".to_string(),
+            module: module.trim().to_string(),
+            action: action.trim().to_string(),
+            payload,
+            reply_to: None,
+        };
+        Ok(HttpRequestDescriptor {
+            method: "POST".to_string(),
+            url: format!("{}/api/auraconnect/dispatch", self.base_url),
+            headers: h,
+            body_json: Some(serde_json::to_string(&env)?),
+        })
+    }
+
+    pub fn build_profile_state_request(
+        &self,
+        profile_id: &str,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let pid = profile_id.trim();
+        if pid.is_empty() {
+            return Err(SdkError::InvalidInput("profile_id is required".to_string()));
+        }
+        let mut h = self.base_headers();
+        h.insert("X-Profile-ID".to_string(), pid.to_string());
+        let encoded: String = url::form_urlencoded::byte_serialize(pid.as_bytes()).collect();
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/v1/profiles/{}/state", self.base_url, encoded),
+            headers: h,
+            body_json: None,
+        })
+    }
+
+    pub fn build_library_tracks_request(
+        &self,
+        query: Option<&str>,
+        genre: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let bounded = limit.clamp(1, 500);
+        let mut url = format!(
+            "{}/api/library/tracks?limit={}&offset={}",
+            self.base_url, bounded, offset
+        );
+        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            let eq: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            url.push_str(&format!("&q={}", eq));
+        }
+        if let Some(g) = genre.map(str::trim).filter(|s| !s.is_empty()) {
+            let eg: String = url::form_urlencoded::byte_serialize(g.as_bytes()).collect();
+            url.push_str(&format!("&genre={}", eg));
+        }
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url,
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_library_albums_request(
+        &self,
+        sort: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let bounded = limit.clamp(1, 500);
+        let s = sort
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("recent");
+        let es: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!(
+                "{}/api/library/albums?sort={}&limit={}&offset={}",
+                self.base_url, es, bounded, offset
+            ),
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_library_stream_request(
+        &self,
+        track_id: &str,
+        range_header: Option<&str>,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let tid = track_id.trim();
+        if tid.is_empty() {
+            return Err(SdkError::InvalidInput("track_id is required".to_string()));
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(tid.as_bytes()).collect();
+        let mut h = self.base_headers();
+        if let Some(rng) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+            h.insert("Range".to_string(), rng.to_string());
+        }
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/library/stream/{}", self.base_url, encoded),
             headers: h,
             body_json: None,
         })

@@ -129,13 +129,19 @@ object UserPreferences {
         prefs(context).edit().putString(KEY_AUDIO_QUALITY, quality.key).apply()
     }
 
-    // Eclipse Deezer ARL Token
+    // Eclipse Deezer ARL Token (encrypted in AndroidSecureVault with automatic legacy pref migration)
     fun getDeezerArlToken(context: Context): String {
-        return prefs(context).getString(KEY_DEEZER_ARL, "") ?: ""
+        return readVaultOrMigrate(context, KEY_DEEZER_ARL, clearLegacyPref = true)
     }
 
     fun setDeezerArlToken(context: Context, token: String) {
-        prefs(context).edit().putString(KEY_DEEZER_ARL, token).apply()
+        val clean = token.trim()
+        if (clean.isBlank()) {
+            AndroidSecureVault.remove(context, KEY_DEEZER_ARL)
+        } else {
+            AndroidSecureVault.put(context, KEY_DEEZER_ARL, clean)
+        }
+        prefs(context).edit().remove(KEY_DEEZER_ARL).apply()
     }
 
     fun getEclipseManifestUrl(context: Context): String {

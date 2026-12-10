@@ -546,6 +546,9 @@ fun AuraAmpApp(
     fun applyAuraCoreLibrary(data: AuraCoreLibraryData) {
         val tracks = data.tracks
         val albums = data.albums
+        if (data.deletedPlaylistIds.isNotEmpty()) {
+            playlistStore.removePlaylistsById(data.deletedPlaylistIds)
+        }
         if (data.playlists.isNotEmpty()) {
             playlistStore.mergeRemote(
                 data.playlists.map { pl ->

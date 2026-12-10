@@ -4,8 +4,8 @@ use crate::crypto::{
     verify_p256_spki_signature, verify_spki_pin,
 };
 use crate::protocol::{
-    prioritize_endpoints, validate_certificate_epoch, CertRenewRequest, LinkClaimRequest,
-    RemoteCommandRequest, SDK_PROTOCOL_VERSION,
+    prioritize_endpoints, resolve_sync_conflict, validate_certificate_epoch, CertRenewRequest,
+    LinkClaimRequest, RemoteCommandRequest, SDK_PROTOCOL_VERSION,
 };
 use crate::session::{parse_sse_frame, ReconnectBackoff};
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
@@ -566,5 +566,309 @@ pub unsafe extern "C" fn aura_sdk_prioritize_endpoints_json(
     match res {
         Ok(s) => to_c_string(s),
         Err(_) => to_c_string("[]".to_string()),
+    }
+}
+
+/// Deterministic AuraSync conflict resolver returning `{"winner":"local"|"remote","reason":"..."}`.
+///
+/// # Safety
+/// `local_device_id` and `remote_device_id` may be null or valid NUL-terminated UTF-8 C strings.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_resolve_sync_conflict_json(
+    local_rev: i64,
+    local_ts_ms: i64,
+    local_deleted: i32,
+    local_device_id: *const c_char,
+    remote_rev: i64,
+    remote_ts_ms: i64,
+    remote_deleted: i32,
+    remote_device_id: *const c_char,
+) -> *mut c_char {
+    let res = std::panic::catch_unwind(|| {
+        let l_dev = optional_c_str(local_device_id).unwrap_or_default();
+        let r_dev = optional_c_str(remote_device_id).unwrap_or_default();
+        let result = resolve_sync_conflict(
+            local_rev,
+            local_ts_ms,
+            local_deleted != 0,
+            &l_dev,
+            remote_rev,
+            remote_ts_ms,
+            remote_deleted != 0,
+            &r_dev,
+        );
+        serde_json::to_string(&result)
+            .unwrap_or_else(|_| r#"{"winner":"local","reason":"fallback"}"#.to_string())
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"winner":"local","reason":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/auraconnect/snapshot` request descriptor with `X-Profile-ID`.
+///
+/// # Safety
+/// `base_url`, `token`, and `profile_id` must be valid NUL-terminated UTF-8 C strings (`profile_id` may be null).
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_sync_snapshot_get_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    profile_id: *const c_char,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let pid_s = optional_c_str(profile_id).unwrap_or_default();
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_sync_snapshot_get_request(&pid_s) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/v1/sync` incremental delta request descriptor.
+///
+/// # Safety
+/// `base_url` and `token` must be valid NUL-terminated UTF-8 C strings (`profile_id` may be null).
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_sync_delta_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    profile_id: *const c_char,
+    since_revision: i64,
+    limit: u32,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let pid_s = optional_c_str(profile_id).unwrap_or_default();
+        let since = if since_revision >= 0 {
+            Some(since_revision)
+        } else {
+            None
+        };
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_sync_delta_request(&pid_s, since, limit as usize) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `POST /api/auraconnect/dispatch` envelope request descriptor.
+///
+/// # Safety
+/// Pointer strings must be valid NUL-terminated UTF-8 C strings (`payload_json` defaults to `{}` if null).
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_sync_dispatch_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    profile_id: *const c_char,
+    device_id: *const c_char,
+    module: *const c_char,
+    action: *const c_char,
+    payload_json: *const c_char,
+    timestamp_ms: i64,
+) -> *mut c_char {
+    if base_url.is_null()
+        || token.is_null()
+        || device_id.is_null()
+        || module.is_null()
+        || action.is_null()
+    {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let pid_s = optional_c_str(profile_id).unwrap_or_default();
+        let dev_s = CStr::from_ptr(device_id).to_string_lossy();
+        let mod_s = CStr::from_ptr(module).to_string_lossy();
+        let act_s = CStr::from_ptr(action).to_string_lossy();
+        let pay_s = optional_c_str(payload_json).unwrap_or_else(|| "{}".to_string());
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_sync_dispatch_request(
+            &pid_s,
+            &dev_s,
+            &mod_s,
+            &act_s,
+            &pay_s,
+            timestamp_ms,
+        ) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/v1/profiles/{profile_id}/state` request descriptor.
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_profile_state_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    profile_id: *const c_char,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() || profile_id.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let pid_s = CStr::from_ptr(profile_id).to_string_lossy();
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_profile_state_request(&pid_s) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/library/tracks` request descriptor.
+///
+/// # Safety
+/// `base_url` and `token` must be valid NUL-terminated UTF-8 C strings (`query` and `genre` may be null).
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_library_tracks_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    query: *const c_char,
+    genre: *const c_char,
+    limit: u32,
+    offset: u32,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let q = optional_c_str(query);
+        let g = optional_c_str(genre);
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_library_tracks_request(
+            q.as_deref(),
+            g.as_deref(),
+            limit as usize,
+            offset as usize,
+        ) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/library/albums` request descriptor.
+///
+/// # Safety
+/// `base_url` and `token` must be valid NUL-terminated UTF-8 C strings (`sort` may be null).
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_library_albums_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    sort: *const c_char,
+    limit: u32,
+    offset: u32,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let s = optional_c_str(sort);
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_library_albums_request(s.as_deref(), limit as usize, offset as usize) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
+    }
+}
+
+/// Builds a secure `GET /api/library/stream/{track_id}` request descriptor with optional `Range` header.
+///
+/// # Safety
+/// `base_url`, `token`, and `track_id` must be valid NUL-terminated UTF-8 C strings (`range_header` may be null).
+#[no_mangle]
+pub unsafe extern "C" fn aura_sdk_build_library_stream_request_json(
+    base_url: *const c_char,
+    token: *const c_char,
+    track_id: *const c_char,
+    range_header: *const c_char,
+) -> *mut c_char {
+    if base_url.is_null() || token.is_null() || track_id.is_null() {
+        return to_c_string(r#"{"error":"null_argument"}"#.to_string());
+    }
+    let res = std::panic::catch_unwind(|| {
+        let base_s = CStr::from_ptr(base_url).to_string_lossy();
+        let tok_s = CStr::from_ptr(token).to_string_lossy();
+        let tid_s = CStr::from_ptr(track_id).to_string_lossy();
+        let rng = optional_c_str(range_header);
+        let client = match AuraSdkClient::new_secure(&base_s) {
+            Ok(c) => c.with_token(&tok_s),
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match client.build_library_stream_request(&tid_s, rng.as_deref()) {
+            Ok(desc) => serde_json::to_string(&desc).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+        }
+    });
+    match res {
+        Ok(s) => to_c_string(s),
+        Err(_) => to_c_string(r#"{"error":"panic"}"#.to_string()),
     }
 }
