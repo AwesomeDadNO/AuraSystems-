@@ -11,6 +11,11 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ### Changed
 
+- **P6 Full Verification & Overnight Delivery Packaging (`AuraAmp`, `AuraServer`):**
+  - Bumped release artifact versions: Mobile `1.3.7-alpha` (`versionCode 10325`), Android TV `1.0.2` (`versionCode 3`), and macOS Desktop `1.0.9`.
+  - Executed complete quality gates with `--locked`: Rust workspace (`cargo fmt --all -- --check`, `cargo check`, `cargo clippy -D warnings`, `cargo test` 43/43 pass, release build), Mobile (`:app:testDebugUnitTest` 26/26 pass, `:app:assembleRelease`), and Desktop/TV (`:desktop:test` 48 ran: 47 passed, 1 pre-existing skip in `AuraGuardLibraryGateTest`, `:desktop:snapshot` 23 PNGs unchanged, `:desktop:vlcSmoke`, `:androidTv:assembleRelease`, `:desktop:packageDmg`).
+  - Verified APK signing certificates (`4c753e5b...` Mobile / `Android Debug` TV), 16 KB ZIP alignment (`zipalign -c -P 16 -v 4`), bundled `libaura_sdk.so` + `libjnidispatch.so` (`arm64-v8a`, `armeabi-v7a`), and mounted macOS ARM64 DMG startup (`AuraSdkBridge: isNativeLoaded=true protocolVersion=1`) with all 8 animated 4K MP4 wallpapers, `libaura_sdk.dylib`, and `libvlc` bundled. Staged deliverables in `AuraReleases/AuraAmp/Overnight-Delivery/`.
+
 - **P5 Legacy Cleanup (`AuraAmp Desktop`, `androidTv`, `android`):**
   - Removed obsolete unversioned `/api/link/claim` fallback and migrated unpair `DELETE` requests from legacy `/api/link/me` to authoritative `/api/v1/link/me` across `DesktopAuraCoreRepository.kt` and `AmcManager.kt`.
   - Preserved `AuraPlayCastService`, `AndroidVaultSecureStorage` migration shim, P3 pre-migration backup/rollback recovery paths, playback engines, Android Auto, Eclipse/Deezer, and local music unchanged.

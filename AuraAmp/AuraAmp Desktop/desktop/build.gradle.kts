@@ -130,7 +130,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "AuraAmp Desktop"
             appResourcesRootDir.set(layout.dir(stagedAppResources.map { it.destinationDir }))
-            packageVersion = "1.0.8"
+            packageVersion = "1.0.9"
             description = "AuraAmp – Hi-Res Desktop & TV Music Player"
             vendor = "AuraSystems"
             modules("java.net.http", "java.prefs", "jdk.unsupported")
