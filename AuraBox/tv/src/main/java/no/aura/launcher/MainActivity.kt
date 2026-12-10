@@ -1,5 +1,7 @@
 package no.aura.launcher
 
+import no.aura.box.AuraAmpWidgetDesign
+import no.aura.box.NavigationDesign
 import no.aura.box.ui.AuraAppearance
 import no.aura.box.ui.AuraAppearanceTheme
 import no.aura.box.ui.LocalAuraAppearance
@@ -291,12 +293,12 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
     LaunchedEffect(playback) { playback.refresh() }
     val preferences = remember(context) { context.getSharedPreferences(profiles.preferencesName("aura"), 0) }
     var navDesign by remember(preferences) {
-        mutableStateOf(TvNavDesign.entries.firstOrNull { it.name == preferences.getString("tv.navDesign", null) }
-            ?: TvNavDesign.TextAndIcons)
+        mutableStateOf(NavigationDesign.entries.firstOrNull { it.name == preferences.getString("tv.navDesign", null) }
+            ?: NavigationDesign.TextAndIcons)
     }
     var ampDesign by remember(preferences) {
-        mutableStateOf(TvAmpDesign.entries.firstOrNull { it.name == preferences.getString("tv.ampDesign", null) }
-            ?: TvAmpDesign.Widescreen)
+        mutableStateOf(AuraAmpWidgetDesign.entries.firstOrNull { it.name == preferences.getString("tv.ampDesign", null) }
+            ?: AuraAmpWidgetDesign.Widescreen)
     }
     val homeLayout = remember(preferences) {
         no.aura.box.HomeLayout(object : no.aura.box.KeyValueStore {
@@ -518,6 +520,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
     val categoryFocus = remember { FocusRequester() }
     var homeGenre by remember { mutableStateOf<WheelGenre?>(null) }
     val homeState = rememberLazyListState()
+    var focusHomeHero by remember { mutableStateOf(true) }
     val homeCategoryState = rememberLazyListState()
     val libraryState = rememberLazyListState()
     fun resetPagePosition() {
@@ -559,7 +562,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         restoreAllAppsFocus = false
                         allAppsButton.requestFocus()
                     }
-                    page == Destination.Home && !allApps && pluginPage == null -> menu.requestFocus()
+                    page == Destination.Home && !allApps && pluginPage == null -> { focusHomeHero = true }
                     else -> entry.requestFocus()
                 }
             }
@@ -1057,6 +1060,16 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                             visibleGenre.filter { it.ref.type == MediaType.TV })
                     }
                 }
+                LaunchedEffect(focusHomeHero, heroes.isNotEmpty(), favoriteAboveHero) {
+                    if (focusHomeHero) {
+                        val hasHero = heroes.isNotEmpty()
+                        homeState.scrollToItem(if (favoriteAboveHero && hasHero) 1 else 0)
+                        if (hasHero) {
+                            withFrameNanos { }
+                            if (runCatching { entry.requestFocus() }.getOrDefault(false)) focusHomeHero = false
+                        }
+                    }
+                }
                 val favoriteRow: @Composable () -> Unit = {
                     FavoriteAppsRow(profileApps.orEmpty(), favoriteApps, menu,
                         entry.takeIf { choices.isEmpty() && heroes.isEmpty() && catalog == null },
@@ -1076,14 +1089,14 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                     val firstPopulated = if (heroes.isNotEmpty() || popular.isNotEmpty()) 0 else -1
                     if (heroes.isNotEmpty() || genre != null) item(key = "home-hero") {
                         HomeHeroCarousel(heroes, homeGenres, menu, entry, { returnTarget = it }, homeState, liked, ::toggleFeaturedLike,
-                            categoryFocus, compact = genre != null, emptyLabel = genre?.name) { details = it }
+                            categoryFocus, compact = genre != null, emptyLabel = genre?.name, keepFocusInHero = true) { details = it }
                     }
                     val ampPlayback = ampAvailability.playback
                     if (showAuraAmpWidgets && auraAmp != null && ampPlayback != null) item("auraamp-companion") {
                         val controls = Modifier.focusProperties { left = menu }
                         when (ampDesign) {
-                            TvAmpDesign.Widescreen -> no.aura.box.AuraAmpHomeWidget(auraAmp, ampPlayback, controls)
-                            TvAmpDesign.InfoCards -> TvAuraAmpCards(auraAmp, ampPlayback, controls)
+                            AuraAmpWidgetDesign.Widescreen -> no.aura.box.AuraAmpHomeWidget(auraAmp, ampPlayback, controls)
+                            AuraAmpWidgetDesign.InfoCards -> no.aura.box.AuraAmpInfoCards(auraAmp, ampPlayback, controls)
                         }
                     }
                     if (HomeRow.Continue in arrangedHomeRows && continueWatching.isNotEmpty()) item("home-continue") {
@@ -1328,7 +1341,7 @@ internal fun restoreTvNavId(ids: List<String>, lastFocused: String?, active: Str
 @Composable
 private fun TvTopDestinations(
     modifier: Modifier,
-    design: TvNavDesign,
+    design: NavigationDesign,
     page: Destination,
     entry: FocusRequester,
     categoryFocus: FocusRequester,
@@ -1382,7 +1395,7 @@ private fun TvTopDestinations(
                                 } else if (isFocused) onFocus(null)
                             }
                             .clip(shape)
-                            .then(if (design == TvNavDesign.IconsOnly) Modifier.semantics { contentDescription = label } else Modifier)
+                            .then(if (design == NavigationDesign.IconsOnly) Modifier.semantics { contentDescription = label } else Modifier)
                             .border(1.dp, if (isFocused) Orange else Color.Transparent, shape)
                             .clickable {
                                 if (destination != null) onNavigate(destination)
@@ -1392,11 +1405,11 @@ private fun TvTopDestinations(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         val ink = if (selected) Orange else if (isFocused) Color.White else Color(0xFF959CA3)
-                        Row(Modifier.heightIn(min = 18.dp).widthIn(min = if (design == TvNavDesign.IconsOnly) 22.dp else 0.dp),
+                        Row(Modifier.heightIn(min = 18.dp).widthIn(min = if (design == NavigationDesign.IconsOnly) 22.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-                            if (design != TvNavDesign.TextOnly) Icon(item.icon, null, Modifier.size(16.dp), tint = ink)
-                            if (design != TvNavDesign.IconsOnly) {
+                            if (design != NavigationDesign.TextOnly) Icon(item.icon, null, Modifier.size(16.dp), tint = ink)
+                            if (design != NavigationDesign.IconsOnly) {
                                 Text(label, color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }

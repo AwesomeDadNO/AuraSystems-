@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import no.aura.box.AuraAmpWidgetDesign
+import no.aura.box.NavigationDesign
 import no.aura.box.I18n
 import no.aura.box.Language
 import no.aura.box.t
@@ -70,21 +72,13 @@ private enum class SettingsSection(private val labelKey: String) {
     val label get() = t(labelKey)
 }
 
-internal enum class TvNavDesign(val label: String) {
-    TextAndIcons("Text + icon"), TextOnly("Text only"), IconsOnly("Icons only"),
-}
-
-internal enum class TvAmpDesign(val label: String) {
-    Widescreen("16:9"), InfoCards("Info cards"),
-}
-
 @Composable
 internal fun SettingsPanel(
     playback: PlaybackSettings, tmdbConnected: Boolean, tvHistory: TvHistory, modules: ModuleSettings,
     tvEnabled: Boolean, canManageTvAccess: Boolean, setTvAccess: (Boolean) -> Unit, openPlugins: Boolean = false, onLanguageChange: (Language) -> Unit,
     onEditMenu: () -> Unit, onEditHome: () -> Unit, onEditFavoriteApps: () -> Unit, onApproveApps: (() -> Unit)?,
-    navDesign: TvNavDesign, onNavDesignChange: (TvNavDesign) -> Unit,
-    ampDesign: TvAmpDesign, onAmpDesignChange: (TvAmpDesign) -> Unit,
+    navDesign: NavigationDesign, onNavDesignChange: (NavigationDesign) -> Unit,
+    ampDesign: AuraAmpWidgetDesign, onAmpDesignChange: (AuraAmpWidgetDesign) -> Unit,
     auraAmpWidgetsEnabled: Boolean, onToggleAuraAmpWidgets: (Boolean) -> Unit,
     weatherCity: String, onWeatherCityChange: (String) -> Unit, playbackOptions: @Composable () -> Unit,
     syncSettings: @Composable () -> Unit, localSyncSettings: @Composable () -> Unit, connectSettings: @Composable () -> Unit, auraStore: @Composable () -> Unit, plugins: @Composable () -> Unit, installedPluginCount: Int, close: () -> Unit,
@@ -201,7 +195,7 @@ internal fun SettingsPanel(
                                     item {
                                         SettingsCard(t("Menu design")) {
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                TvNavDesign.entries.forEach { design ->
+                                                NavigationDesign.entries.forEach { design ->
                                                     FilterButton(t(design.label), navDesign == design) { onNavDesignChange(design) }
                                                 }
                                             }
@@ -211,7 +205,7 @@ internal fun SettingsPanel(
                                         SettingsCard(t("AuraAmp widget design")) {
                                             SettingsToggle(t("Show AuraAmp widgets"), auraAmpWidgetsEnabled, onToggleAuraAmpWidgets)
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                TvAmpDesign.entries.forEach { design ->
+                                                AuraAmpWidgetDesign.entries.forEach { design ->
                                                     FilterButton(t(design.label), ampDesign == design) { onAmpDesignChange(design) }
                                                 }
                                             }

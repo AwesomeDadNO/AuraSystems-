@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -172,9 +174,19 @@ private fun Shell(platform: AuraPlatform, startPage: String?, profileName: Strin
     }
     val weather = remember(platform) { LocalWeather(platform) }
     var animeEnabled by remember(platform) { mutableStateOf(platform.store.get("module.anime") != "false") }
+    val desktop = platform.device == Device.DESKTOP
+    val homeLayout = remember(platform.store) { HomeLayout(platform.store) }
+    var navDesign by remember(platform.store) {
+        mutableStateOf(NavigationDesign.entries.firstOrNull { it.name == platform.store.get("desktop.navDesign") }
+            ?: NavigationDesign.TextAndIcons)
+    }
+    var ampDesign by remember(platform.store) {
+        mutableStateOf(AuraAmpWidgetDesign.entries.firstOrNull { it.name == platform.store.get("desktop.ampDesign") }
+            ?: AuraAmpWidgetDesign.Widescreen)
+    }
     val amp = platform.auraAmp
-    val showAmpWidget = LocalProfileSettingsAccess.current
-    val ampAvailability = rememberAuraAmp(amp, showPlayback = showAmpWidget)
+    val showAmpWidget = LocalProfileSettingsAccess.current && (!desktop || homeLayout.isShown(HomeRow.Music))
+    val ampAvailability = rememberAuraAmp(amp, showPlayback = showAmpWidget, retainLastPlayback = !desktop)
     var auraLibraryEnabled by remember(platform) { mutableStateOf(platform.store.get("module.auraLibrary") != "false") }
     var weatherReload by remember { mutableIntStateOf(0) }
     LaunchedEffect(platform.locationPermissionResult) { if (platform.locationPermissionResult == true) weatherReload++ }
@@ -299,7 +311,10 @@ private fun Shell(platform: AuraPlatform, startPage: String?, profileName: Strin
                                 Destination.Home -> HomePage(catalog, genres, library, { catalog = null; reload++ }, ::open,
                                     selectedGenre = homeGenre, categoryScroll = homeCategoryScroll,
                                     selectGenre = { homeGenre = it }, myServices = myServices,
-                                    auraAmp = amp?.takeIf { showAmpWidget && ampAvailability.installed }, ampPlayback = ampAvailability.playback)
+                                    layout = homeLayout, ampDesign = ampDesign,
+                                    auraAmp = amp?.takeIf {
+                                        showAmpWidget && ampAvailability.installed && (!desktop || ampAvailability.playback != null)
+                                    }, ampPlayback = ampAvailability.playback)
                                 Destination.Popular -> PopularPage(genres, library, ::open)
                                 Destination.ComingSoon -> ComingSoonPage(genres, library, ::open)
                                 Destination.Movies -> MediaPage(MediaType.MOVIE, genres, library, ::open)
@@ -318,7 +333,14 @@ private fun Shell(platform: AuraPlatform, startPage: String?, profileName: Strin
                                         platform.store.put("module.auraLibrary", enabled.toString())
                                     },
                                     onAnimeEnabled = { animeEnabled = it; platform.store.put("module.anime", it.toString()) },
-                                    openPlugins = openPluginSettings, onEditMenu = { editMenu = true }) { weatherReload++ }
+                                    openPlugins = openPluginSettings, onEditMenu = { editMenu = true },
+                                    homeLayout = homeLayout, navDesign = navDesign, onNavDesignChange = {
+                                        navDesign = it
+                                        platform.store.put("desktop.navDesign", it.name)
+                                    }, ampDesign = ampDesign, onAmpDesignChange = {
+                                        ampDesign = it
+                                        platform.store.put("desktop.ampDesign", it.name)
+                                    }) { weatherReload++ }
                                 Destination.More -> PageColumn {
                                     orderedMenu.forEach { entry ->
                                         item(entry.id) {
@@ -353,7 +375,8 @@ private fun Shell(platform: AuraPlatform, startPage: String?, profileName: Strin
             } else {
                 Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     SideMenu(destinations.filterNot { it in setOf(Destination.Movies, Destination.Shows, Destination.Servers) }, if (!search && details.isEmpty() && pluginPage == null) page else null, ::navigate,
-                        pluginPages = pluginPages, activePlugin = pluginPage?.key, onPlugin = ::openPlugin, menuOrder = menuOrder) {
+                        pluginPages = pluginPages, activePlugin = pluginPage?.key, onPlugin = ::openPlugin, menuOrder = menuOrder,
+                        design = if (desktop) navDesign else NavigationDesign.TextAndIcons) {
                         if (platform.device == Device.DESKTOP) platform.extensions?.ContinueRow(vertical = true, open = ::open)
                     }
                     Box(Modifier.weight(1f)) { content() }
@@ -381,7 +404,8 @@ internal const val AuraHomeMovedKey = "module.auraHome.plugin"
 @Composable
 internal fun SideMenu(destinations: List<Destination>, current: Destination?, navigate: (Destination) -> Unit, homeLabel: String = Destination.Home.label,
                       pluginPages: List<AuraPluginPage> = emptyList(), activePlugin: String? = null,
-                      onPlugin: (AuraPluginPage) -> Unit = {}, menuOrder: MenuOrder? = null, resume: @Composable () -> Unit) {
+                      onPlugin: (AuraPluginPage) -> Unit = {}, menuOrder: MenuOrder? = null,
+                      design: NavigationDesign = NavigationDesign.TextAndIcons, resume: @Composable () -> Unit) {
     // Two parts: the menu takes at most half the screen height and scrolls on its own, so the section below
     // (Continue watching) always stays in view however many pages and plugins there are.
     BoxWithConstraints(Modifier.width(SideMenuWidth).fillMaxHeight()) {
@@ -396,36 +420,28 @@ internal fun SideMenu(destinations: List<Destination>, current: Destination?, na
         Column(Modifier.heightIn(max = menuMax).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
         @Composable
-        fun page(destination: Destination) {
-            val selected = current == destination
+        fun menuRow(label: String, icon: ImageVector, selected: Boolean, open: () -> Unit) {
             val (source, lit) = rememberHighlight()
             val ink = if (selected || lit) Brand else Muted
             Row(Modifier.fillMaxWidth().height(43.dp)
-                .hoverable(source).clickable(interactionSource = source, indication = null) { navigate(destination) }
+                .then(if (design == NavigationDesign.IconsOnly) Modifier.semantics { contentDescription = label } else Modifier)
+                .hoverable(source).clickable(interactionSource = source, indication = null, onClick = open)
                 .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(destination.icon, null, Modifier.size(19.dp), tint = ink)
-                Text(if (destination == Destination.Home) homeLabel else destination.label, color = ink, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-            }
-        }
-        @Composable
-        fun pluginRow(plugin: AuraPluginPage) {
-            val selected = activePlugin == plugin.key
-            val (source, lit) = rememberHighlight()
-            val ink = if (selected || lit) Brand else Muted
-            Row(Modifier.fillMaxWidth().height(43.dp).hoverable(source)
-                .clickable(interactionSource = source, indication = null) { onPlugin(plugin) }.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(plugin.icon, null, Modifier.size(19.dp), tint = ink)
-                Text(t(plugin.title), color = ink, maxLines = 1,
+                if (design != NavigationDesign.TextOnly) Icon(icon, null, Modifier.size(19.dp), tint = ink)
+                if (design != NavigationDesign.IconsOnly) Text(label, color = ink, maxLines = 1,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
         val entries = menuEntries(destinations.filter { it != Destination.Settings }, pluginPages, homeLabel)
         (menuOrder?.arrange(entries) ?: entries).forEach { entry ->
             key(entry.id) {
-                destinations.firstOrNull { it.name == entry.id }?.let { page(it) }
-                pluginPages.firstOrNull { "plugin:${it.key}" == entry.id }?.let { pluginRow(it) }
+                destinations.firstOrNull { it.name == entry.id }?.let {
+                    menuRow(entry.label, entry.icon, current == it) { navigate(it) }
+                }
+                pluginPages.firstOrNull { "plugin:${it.key}" == entry.id }?.let {
+                    menuRow(entry.label, entry.icon, activePlugin == it.key) { onPlugin(it) }
+                }
             }
         }
         }

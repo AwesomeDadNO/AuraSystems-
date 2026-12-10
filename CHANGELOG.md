@@ -6,7 +6,13 @@
 
 - AuraBox adds profile-scoped Smart Playback options and shared episode actions. Explicit VLC chapter labels enable intro, recap, and terminal credits actions. Android TV and Android mobile use actual playback completion for next-episode handling. Existing profile preferences require no migration.
 
+### Fixed
+
+- AuraOS TV focuses the hero when entering Home and keeps focus on stable hero controls as artwork rotates. Compact AuraAmp transport includes Next Track.
+
 ### Changed
+
+- AuraBox desktop has the same menu and AuraAmp design choices as TV while retaining its sidebar. AuraAmp widgets appear below the desktop hero while the companion reports a playback session.
 
 - AuraOS TV names the top menu AuraOS and adds per-profile preferences for destination labels and AuraAmp widget layout. The compact AuraAmp layout includes play/pause, current track, next track, and playlist cards, shown only while AuraAmp reports a playback session.
 

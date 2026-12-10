@@ -107,7 +107,7 @@ fun rememberAuraAmp(
         }
     }.value
 
-private suspend fun <T> readCompanion(read: suspend () -> T): T? = try {
+internal suspend fun <T> readCompanion(read: suspend () -> T): T? = try {
     read()
 } catch (cancel: CancellationException) {
     throw cancel
