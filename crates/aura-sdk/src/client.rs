@@ -1,6 +1,6 @@
 use crate::protocol::{
-    AuraSnapshot, JarvisChatRequest, LinkClaimRequest, RemoteCommandRequest, SdkError,
-    SmartHubCommandRequest,
+    AuraSnapshot, CertRenewRequest, JarvisChatRequest, LinkClaimRequest, RemoteCommandRequest,
+    SdkError, SmartHubCommandRequest,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +28,22 @@ impl AuraSdkClient {
         if parsed.scheme() != "https" && parsed.scheme() != "http" {
             return Err(SdkError::InvalidInput(
                 "base_url must use https:// or http://".to_string(),
+            ));
+        }
+        Ok(Self {
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            bearer_token: None,
+            profile_id: None,
+        })
+    }
+
+    /// Creates a client strictly requiring HTTPS (for credential-bearing AuraGuard/AuraConnect endpoints).
+    pub fn new_secure(base_url: &str) -> Result<Self, SdkError> {
+        let parsed = Url::parse(base_url.trim())
+            .map_err(|e| SdkError::InvalidInput(format!("Invalid base_url: {}", e)))?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            return Err(SdkError::InvalidInput(
+                "Secure endpoints require https:// with a valid host".to_string(),
             ));
         }
         Ok(Self {
@@ -199,6 +215,117 @@ impl AuraSdkClient {
             url: format!("{}/api/v1/jarvis/chat", self.base_url),
             headers: h,
             body_json: Some(serde_json::to_string(req)?),
+        })
+    }
+
+    fn require_secure_and_token(&self) -> Result<(), SdkError> {
+        if !self.base_url.starts_with("https://") {
+            return Err(SdkError::InvalidInput(
+                "Credential-bearing request requires https://".to_string(),
+            ));
+        }
+        if self
+            .bearer_token
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty())
+        {
+            return Err(SdkError::InvalidInput(
+                "Credential-bearing request requires bearer token".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn build_cert_renew_request(
+        &self,
+        req: &CertRenewRequest,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let mut h = self.base_headers();
+        h.insert("Content-Type".to_string(), "application/json".to_string());
+        h.insert(
+            "Accept".to_string(),
+            "application/pkix-cert, application/json".to_string(),
+        );
+        Ok(HttpRequestDescriptor {
+            method: "POST".to_string(),
+            url: format!("{}/api/auraguard/certificate/renew", self.base_url),
+            headers: h,
+            body_json: Some(serde_json::to_string(req)?),
+        })
+    }
+
+    pub fn build_link_me_request(&self) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/v1/link/me", self.base_url),
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_link_devices_request(&self) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/v1/link/devices", self.base_url),
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_hello_request(&self) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/auraconnect/hello", self.base_url),
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_remote_devices_request(&self) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/v1/remote/devices", self.base_url),
+            headers: self.base_headers(),
+            body_json: None,
+        })
+    }
+
+    pub fn build_remote_state_request(
+        &self,
+        state_json: &str,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let parsed: serde_json::Value = serde_json::from_str(state_json)?;
+        let mut h = self.base_headers();
+        h.insert("Content-Type".to_string(), "application/json".to_string());
+        Ok(HttpRequestDescriptor {
+            method: "POST".to_string(),
+            url: format!("{}/api/v1/remote/state", self.base_url),
+            headers: h,
+            body_json: Some(serde_json::to_string(&parsed)?),
+        })
+    }
+
+    pub fn build_remote_stream_request(
+        &self,
+        last_event_id: Option<&str>,
+    ) -> Result<HttpRequestDescriptor, SdkError> {
+        self.require_secure_and_token()?;
+        let mut h = self.base_headers();
+        h.insert("Accept".to_string(), "text/event-stream".to_string());
+        if let Some(eid) = last_event_id.filter(|s| !s.trim().is_empty()) {
+            h.insert("Last-Event-ID".to_string(), eid.trim().to_string());
+        }
+        Ok(HttpRequestDescriptor {
+            method: "GET".to_string(),
+            url: format!("{}/api/v1/remote/stream", self.base_url),
+            headers: h,
+            body_json: None,
         })
     }
 }

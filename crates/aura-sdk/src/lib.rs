@@ -12,6 +12,7 @@ pub use session::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
 
     #[test]
     fn test_p256_identity_spki_pin_and_signature_roundtrip() {
@@ -82,5 +83,119 @@ mod tests {
         assert_eq!(backoff.next_delay_ms(), 4000);
         backoff.reset();
         assert_eq!(backoff.next_delay_ms(), 500);
+    }
+
+    #[test]
+    fn test_p2_1_security_epoch_endpoint_priority_and_ffi() {
+        use std::ffi::{CStr, CString};
+
+        assert!(AuraSdkClient::new_secure("http://192.168.1.10:8989").is_err());
+        let secure = AuraSdkClient::new_secure("https://192.168.1.10:8443")
+            .expect("https client")
+            .with_token("ac_tok_123");
+
+        let id = generate_p256_device_identity().expect("identity");
+        let pin_c = CString::new(id.spki_pin.clone()).unwrap();
+        let spki_c = CString::new(id.public_key_spki_base64.clone()).unwrap();
+        let wrong_pin = CString::new("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=").unwrap();
+        unsafe {
+            assert_eq!(
+                ffi::aura_sdk_verify_spki_pin(pin_c.as_ptr(), spki_c.as_ptr()),
+                1
+            );
+            assert_eq!(
+                ffi::aura_sdk_verify_spki_pin(wrong_pin.as_ptr(), spki_c.as_ptr()),
+                0
+            );
+        }
+
+        let challenge_b64 = base64::engine::general_purpose::STANDARD.encode(b"challenge-p21");
+        let base_c = CString::new("https://192.168.1.10:8443").unwrap();
+        let tok_c = CString::new("ac_tok_123").unwrap();
+        let pkcs8_c = CString::new(id.pkcs8_base64.clone()).unwrap();
+        let ch_c = CString::new(challenge_b64.clone()).unwrap();
+        unsafe {
+            let ptr = ffi::aura_sdk_build_cert_renew_request_json(
+                base_c.as_ptr(),
+                tok_c.as_ptr(),
+                pkcs8_c.as_ptr(),
+                spki_c.as_ptr(),
+                ch_c.as_ptr(),
+            );
+            let raw = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            ffi::aura_sdk_free_string(ptr);
+            let val: serde_json::Value = serde_json::from_str(&raw).expect("renew json");
+            assert_eq!(
+                val["url"],
+                "https://192.168.1.10:8443/api/auraguard/certificate/renew"
+            );
+            let body: CertRenewRequest =
+                serde_json::from_str(val["body_json"].as_str().unwrap()).unwrap();
+            assert!(verify_p256_spki_signature(
+                &id.public_key_spki_base64,
+                b"challenge-p21",
+                &body.signature_base64
+            )
+            .unwrap());
+
+            let bad_sig_c = CString::new("AAAA").unwrap();
+            assert_eq!(
+                ffi::aura_sdk_verify_p256_signature(
+                    spki_c.as_ptr(),
+                    ch_c.as_ptr(),
+                    bad_sig_c.as_ptr()
+                ),
+                0
+            );
+            let malformed_sig_c = CString::new("%%%bad-base64%%%").unwrap();
+            assert_eq!(
+                ffi::aura_sdk_verify_p256_signature(
+                    spki_c.as_ptr(),
+                    ch_c.as_ptr(),
+                    malformed_sig_c.as_ptr()
+                ),
+                -1
+            );
+        }
+
+        assert!(validate_certificate_epoch(2, 3, 2_000_000_000, 1_700_000_000, false).valid);
+        assert_eq!(
+            validate_certificate_epoch(3, 2, 2_000_000_000, 1_700_000_000, false)
+                .reason
+                .as_deref(),
+            Some("epoch_downgrade")
+        );
+        assert_eq!(
+            validate_certificate_epoch(2, 2, 1_600_000_000, 1_700_000_000, false)
+                .reason
+                .as_deref(),
+            Some("certificate_expired")
+        );
+        assert_eq!(
+            validate_certificate_epoch(2, 3, 2_000_000_000, 1_700_000_000, true)
+                .reason
+                .as_deref(),
+            Some("device_revoked")
+        );
+
+        let hello = secure.build_hello_request().expect("hello");
+        assert!(hello.url.ends_with("/api/auraconnect/hello"));
+        let me = secure.build_link_me_request().expect("me");
+        assert!(me.url.ends_with("/api/v1/link/me"));
+
+        let prioritized = prioritize_endpoints(&[
+            "https://auraserver.tail6f1818.ts.net:8443".to_string(),
+            "https://100.77.182.107:8443".to_string(),
+            "https://192.168.1.10:8443".to_string(),
+            "https://192.168.1.10:8443/".to_string(),
+        ]);
+        assert_eq!(
+            prioritized,
+            vec![
+                "https://192.168.1.10:8443",
+                "https://auraserver.tail6f1818.ts.net:8443",
+                "https://100.77.182.107:8443",
+            ]
+        );
     }
 }

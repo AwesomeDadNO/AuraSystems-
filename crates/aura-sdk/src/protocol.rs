@@ -144,6 +144,115 @@ pub struct NegotiatedCapabilities {
     pub zero_telemetry: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertRenewRequest {
+    pub spki_base64: String,
+    pub challenge_base64: String,
+    pub signature_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EpochValidationResult {
+    pub valid: bool,
+    pub reason: Option<String>,
+    pub next_epoch: u64,
+}
+
+/// Validates device certificate epoch monotonicity, expiry, and revocation status.
+pub fn validate_certificate_epoch(
+    last_epoch: u64,
+    presented_epoch: u64,
+    not_after_unix: i64,
+    now_unix: i64,
+    revoked: bool,
+) -> EpochValidationResult {
+    if revoked {
+        return EpochValidationResult {
+            valid: false,
+            reason: Some("device_revoked".to_string()),
+            next_epoch: last_epoch,
+        };
+    }
+    if presented_epoch < last_epoch {
+        return EpochValidationResult {
+            valid: false,
+            reason: Some("epoch_downgrade".to_string()),
+            next_epoch: last_epoch,
+        };
+    }
+    if not_after_unix <= now_unix {
+        return EpochValidationResult {
+            valid: false,
+            reason: Some("certificate_expired".to_string()),
+            next_epoch: last_epoch,
+        };
+    }
+    EpochValidationResult {
+        valid: true,
+        reason: None,
+        next_epoch: presented_epoch,
+    }
+}
+
+fn endpoint_priority_rank(raw_url: &str) -> Option<(u8, String)> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_matches(['[', ']']).to_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let is_tailscale = host.ends_with(".ts.net") || is_cgnat_ipv4(&host);
+    let is_lan = is_private_lan_host(&host);
+    let tier = match (is_lan, is_tailscale, scheme == "https") {
+        (true, false, true) => 0,
+        (true, false, false) => 1,
+        (false, false, true) => 2,
+        (false, false, false) => 3,
+        (_, true, true) => 4,
+        (_, true, false) => 5,
+    };
+    Some((tier, raw_url.trim().trim_end_matches('/').to_string()))
+}
+
+fn is_cgnat_ipv4(host: &str) -> bool {
+    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+fn is_private_lan_host(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
+        };
+    }
+    false
+}
+
+/// Deduplicates and sorts candidate endpoints, preferring local LAN HTTPS ahead of Tailscale.
+pub fn prioritize_endpoints(endpoints: &[String]) -> Vec<String> {
+    let mut ranked: Vec<(u8, usize, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (idx, raw) in endpoints.iter().enumerate() {
+        if let Some((tier, normalized)) = endpoint_priority_rank(raw) {
+            if seen.insert(normalized.clone()) {
+                ranked.push((tier, idx, normalized));
+            }
+        }
+    }
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+    ranked.into_iter().map(|(_, _, url)| url).collect()
+}
+
 pub fn negotiate_server_info(info: &LinkInfoResponse) -> Result<NegotiatedCapabilities, SdkError> {
     if info.api != SDK_PROTOCOL_VERSION {
         return Err(SdkError::IncompatibleProtocol {
