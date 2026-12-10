@@ -80,6 +80,7 @@ internal fun IpadVideoView(bridge: NativeBridge, session: VideoSession, expanded
             return@LaunchedEffect
         }
         val start = resume
+        ended = false
         player.load(url)
         player.play()
         loadedIndex = index
@@ -87,12 +88,8 @@ internal fun IpadVideoView(bridge: NativeBridge, session: VideoSession, expanded
     }
     var time by remember { mutableLongStateOf(0L) }
     var length by remember(session) { mutableLongStateOf(0L) }
-    val showNext = no.aura.box.ui.rememberNextEpisodeCue(session, if (ended) length else time, length, playNext != null)
-    LaunchedEffect(session, ended) {
-        if (ended) {
-            if (playNext != null) delay(15_000L)
-            onClose()
-        }
+    LaunchedEffect(session, ended, playNext != null) {
+        if (ended && playNext == null) onClose()
     }
     var controls by remember { mutableStateOf(true) }
     var lastTouch by remember { mutableLongStateOf(0L) }
@@ -138,8 +135,10 @@ internal fun IpadVideoView(bridge: NativeBridge, session: VideoSession, expanded
         }
         VideoCertification(session.certification, session.certificationDescriptors, time,
             Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 92.dp))
-        no.aura.box.ui.EpisodeActionButtons(time, length, emptyList(), { player.seekTo(it) },
-            playNext.takeIf { showNext }, Modifier.align(Alignment.TopEnd).padding(top = 72.dp, end = 22.dp))
+        no.aura.box.ui.SmartEpisodeActions(session to index, if (ended) length else time, length, playing, ended,
+            emptyList(), session.smartPlayback, { player.seekTo(it) }, playNext.takeIf { loadedIndex == index },
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                .padding(end = 22.dp, bottom = if (controls) 120.dp else 32.dp))
         if (controls) {
             VideoPlayerControls(
                 title = session.title, subtitle = session.subtitle, artwork = session.artwork,

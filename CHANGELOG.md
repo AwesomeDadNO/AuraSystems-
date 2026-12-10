@@ -1,0 +1,12 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- AuraBox adds profile-scoped Smart Playback options and shared episode actions. Explicit VLC chapter labels enable intro, recap, and terminal credits actions. Android TV and Android mobile use actual playback completion for next-episode handling. Existing profile preferences require no migration.
+
+### Changed
+
+- The AuraBox TV launcher moves its ordered destinations into a scrollable top bar, adds a centered stacked hero, and shows a landscape Continue Watching shelf above the genre selector. Desktop and tablet navigation retain their existing layout. App identifiers and preview signing configuration are preserved.
+- The preview build number advances to 106, above the existing Android preview build 105.
