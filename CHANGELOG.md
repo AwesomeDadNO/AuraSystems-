@@ -9,6 +9,16 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ## [Unreleased]
 
+### Fixed
+
+- **Desktop Ambient Mode / Live Wallpaper Frame-1 Freeze & Lifecycle (`AuraAmp Desktop`):**
+  - **What:** Fixed `DesktopLiveWallpaper.kt` by duplicating and clearing the reused vlcj `ByteBuffer` (`buf.duplicate().clear()`) before reading pixels, double-buffering frame bytes (`stagingBytes`/`drawBytes`) with atomic `framePending` EDT coalescing via `SwingUtilities.invokeLater`, calling `SkiaImage.use { ... }`, muting audio (`player.audio().isMute = true`, `:no-audio`), adding `MediaPlayerEventAdapter.finished` fallback loop restart alongside `:input-repeat=65535`, staging `.mp4` extraction atomically via `.tmp`, and offloading `player.controls().stop()` + `player.release()` onto a dedicated daemon executor (`auraamp-wallpaper-vlc`) on dispose. Added real libVLC multi-frame animation verification in `DesktopLiveWallpaperTest.kt`.
+  - **Why:** Root cause of static Ambient Mode display: `vlcj`'s `CallbackVideoSurface` reuses a single `ByteBuffer` across frames without rewinding its position; calling `buf.get(frameBytes)` directly drained `buf.remaining()` to `0` after frame 1 so every subsequent frame early-returned permanently.
+  - **Affected components:** `AuraAmp/AuraAmp Desktop/desktop/src/main/kotlin/no/aura/amp/desktop/DesktopLiveWallpaper.kt`, `AuraAmp/AuraAmp Desktop/desktop/src/test/kotlin/no/aura/amp/desktop/DesktopLiveWallpaperTest.kt`.
+  - **Compatibility:** Preserves Screensaver / Ambient Mode layout, gradients, overlay controls, auto-hide, wallpaper preferences, and `VlcAudioEngine` audio playback 100% (Design Lock intact).
+  - **Migration requirements:** None.
+  - **Verification status:** Verified via `:desktop:test` (`39` ran: `38` passed, `1` pre-existing skip in `AuraGuardLibraryGateTest`, including `DesktopLiveWallpaperTest` confirming all 8 bundled 4K `.mp4` assets, graceful missing-asset handling, `>= 15` rendered frames with `>= 4` unique SHA-256 frame digests across `SUNSET_TRAIN`, `SNOWFALL_FOREST`, and `HYDRANGEAS_RAIN`, `ImageBitmap` EDT delivery, repeated disposal cycles, and concurrent `VlcAudioEngine` WAV playback advancing uninterrupted) and `:desktop:snapshot` (`23` PNGs).
+
 ### Added
 
 - **AuraAmp V1 Phase 2.1 — Secure Connection Foundation (`aura-sdk`, `AuraAmp Desktop`, `androidTv`, `android`):**

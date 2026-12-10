@@ -8,6 +8,7 @@ import no.aura.amp.desktop.model.TrackItem
 import no.aura.amp.desktop.ui.components.ScreensaverWallpaper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,10 +54,7 @@ class DesktopLiveWallpaperTest {
         val isolated = tempDir.newFolder("wallpaper-runtime")
         DesktopStorage.configure(isolated, deviceName = "WallpaperRuntimeTest")
 
-        if (VlcRuntime.videoFactory == null) {
-            // Skip only if host has no libVLC runtime available.
-            return
-        }
+        assertNotNull("VlcRuntime.videoFactory must initialize with bundled libvlc", VlcRuntime.videoFactory)
 
         // 1. Start concurrent VlcAudioEngine music playback to verify wallpaper never interrupts audio.
         val wavFile = tempDir.newFile("ambient-music-test.wav")
@@ -94,12 +92,16 @@ class DesktopLiveWallpaperTest {
             for (wp in targets) {
                 val hashes = Collections.synchronizedSet(linkedSetOf<String>())
                 val frameTimes = CopyOnWriteArrayList<Long>()
+                val uiFrames = java.util.concurrent.atomic.AtomicInteger(0)
                 val multiFrameLatch = CountDownLatch(15)
 
                 val engine = DesktopLiveWallpaperEngine(
                     assetPath = wp.assetPath!!,
                     targetW = 320,
                     targetH = 180,
+                    onFrame = { bmp ->
+                        if (bmp.width == 320 && bmp.height == 180) uiFrames.incrementAndGet()
+                    },
                     onRawFrame = { bytes, _ ->
                         hashes.add(frameDigest(bytes))
                         frameTimes.add(System.currentTimeMillis())
@@ -110,6 +112,7 @@ class DesktopLiveWallpaperTest {
                 val received = multiFrameLatch.await(8, TimeUnit.SECONDS)
                 assertTrue("Expected >=15 live frames for ${wp.id}, got ${engine.frameCount}", received)
                 assertTrue("Expected distinct changing frames for ${wp.id}, saw ${hashes.size} unique hashes", hashes.size >= 4)
+                assertTrue("Expected UI ImageBitmap frames delivered for ${wp.id}, saw ${uiFrames.get()}", uiFrames.get() >= 1)
 
                 engine.dispose()
                 assertTrue(engine.isDisposed)
