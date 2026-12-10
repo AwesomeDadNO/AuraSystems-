@@ -1,7 +1,7 @@
 # Aura Systems — Project Status
 
 **Last updated:** 2026-12-09  
-**Release target:** Aura V1 Production Release Candidate 2 (RC2) — **`AuraAmp` V1 P3 Complete (AuraSync V1 & Safe Migration); P4–P6 In Progress**  
+**Release target:** Aura V1 Production Release Candidate 2 (RC2) — **`AuraAmp` V1 P4 Complete (AuraServer Music Source Integration); P5–P6 In Progress**  
 **Baseline commit:** `0671dadfd0c5c7498248e80a9e4200f3613e4ce8` (tagged `auraamp-v1-p0-baseline`)  
 **Active feature branch:** `feat/auraamp-v1-core-integration`  
 **SQLite schema version:** `V6` (`v6_direct_matter_and_jarvis_installer`)
@@ -40,7 +40,7 @@
 | `AuraServer/crates/aura-smarthub` + `AuraServer/matter` | Direct Matter (`@project-chip/matter.js` `0.18.1`) + optional Home Assistant REST/WS | Baseline Locked (RC2) | Unit tests, live `ServerNode` virtual light commissioning + `brightness: 75` + Multi-Admin + removal + mDNS scan | Physical Matter hardware testing (Thread/Wi-Fi devices) |
 | `AuraServer/crates/aura-sdk` | Shared protocol client, C-ABI (`aura_sdk.h`), Swift & Kotlin JNA bindings | P2.1 Extended (Desktop, Mobile & TV APK `jniLibs`) | 4 Rust unit tests + 8 golden V1 fixtures + `production_readiness_suite` contract test passed; `cargo clippy --workspace --all-targets -- -D warnings` clean; Android `arm64-v8a` & `armeabi-v7a` cross-compile + macOS `.dylib` verified | P2.2/P2.3 integration & physical Android TV runtime |
 | `AuraServer/crates/aura-web` | Axum transport, auth middleware, bounded `Range` (`206`), web dashboard (`index.html`), onboarding, Aura Design System | Baseline Locked (RC2) | Physical acceptance passed, integration suites, official radial gradient theme verified | — |
-| `AuraAmp` (`AuraAmp Desktop`, `androidTv`, `android`) | Mobile, Google TV & Desktop clients | P3 + Desktop Ambient Fix Complete (P4–P6 In Progress) | Rollback tag `auraamp-v1-p0-baseline` locked; `aura-sdk`/`aura-sync` + `:desktop:test` (47 ran: 46 passed, 1 pre-existing skip), `:desktop:snapshot` (23 PNGs), `:app:testDebugUnitTest` (25/25), `:androidTv:assembleDebug`, `:app:assembleDebug` passing; P3 AuraSync V1 deltas/cursors/tombstones/offline reconciliation, encrypted Deezer ARL vault, and SHA-256 backup/rollback verified | P4–P6, DMG Ambient verification, physical Android TV testing |
+| `AuraAmp` (`AuraAmp Desktop`, `androidTv`, `android`) | Mobile, Google TV & Desktop clients | P4 + Desktop Ambient Fix Complete (P5–P6 In Progress) | Rollback tag `auraamp-v1-p0-baseline` locked; `aura-web` `production_readiness_suite` (3/3) + `:desktop:test` (48 ran: 47 passed, 1 pre-existing skip), `:desktop:snapshot` (23 PNGs), `:app:testDebugUnitTest` (26/26), `:androidTv:assembleDebug`, `:app:assembleDebug` passing; P4 AuraServer tracks/albums/artists/genres browsing, pagination, search, artwork, pinned Range 206 streaming, and unavailable-server fallback verified | P5–P6, DMG Ambient verification, physical Android TV testing |
 
 ## Remaining Blockers & Outstanding Tasks (Post-RC2 Baseline Lock)
 

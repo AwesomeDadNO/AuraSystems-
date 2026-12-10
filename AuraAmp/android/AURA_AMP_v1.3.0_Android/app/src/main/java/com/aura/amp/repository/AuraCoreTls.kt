@@ -177,7 +177,7 @@ object AuraCoreTls {
     fun playerUrl(context: Context, relative: String): String {
         val path = runCatching { java.net.URI(relative) }.getOrNull() ?: return ""
         if (path.isAbsolute || path.rawAuthority != null || path.rawFragment != null ||
-            path.rawPath?.matches(Regex("/api/(?:v1/)?library/stream/[A-Za-z0-9_-]{1,128}")) != true) return ""
+            path.rawPath?.matches(Regex("/api/(?:v1/)?library/(?:stream|cover)/[A-Za-z0-9_-]{1,128}")) != true) return ""
         val app = context.applicationContext
         val base = UserPreferences.getAuraCoreServerUrl(app).trimEnd('/')
         val token = UserPreferences.getAuraCoreAccessToken(app)

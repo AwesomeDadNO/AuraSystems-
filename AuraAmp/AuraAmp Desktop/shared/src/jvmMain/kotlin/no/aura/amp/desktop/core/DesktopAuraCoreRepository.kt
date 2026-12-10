@@ -594,16 +594,30 @@ class DesktopAuraCoreRepository(
                 }.getOrNull()
             } ?: AuraMusicEngineStatus(available = true, service = "AuraMusicEngine")
 
-            // 2. Library summary
+            // 2. Library summary (AuraServer V1 uses /api/media/overview if /api/library is absent)
             var artistsCount = 0
             var albumsCount = 0
             var tracksCount = 0
-            httpGet(baseUrl, "/api/library", token)?.let { raw ->
+            val discoveredGenres = linkedSetOf<String>()
+            val libSummary = httpGet(baseUrl, "/api/library", token)
+            if (libSummary != null) {
                 runCatching {
-                    val obj = JSONObject(raw)
+                    val obj = JSONObject(libSummary)
                     artistsCount = obj.optInt("artists", 0)
                     albumsCount = obj.optInt("albums", 0)
                     tracksCount = obj.optInt("tracks", 0)
+                }
+            } else {
+                httpGet(baseUrl, "/api/media/overview?kind=audio&limit=50", token)?.let { ovRaw ->
+                    runCatching {
+                        val ov = JSONObject(ovRaw)
+                        tracksCount = ov.optJSONObject("counts")?.optInt("audio", 0) ?: 0
+                        val genresArr = ov.optJSONArray("genres") ?: JSONArray()
+                        for (i in 0 until genresArr.length()) {
+                            val g = genresArr.optString(i).trim()
+                            if (g.isNotBlank()) discoveredGenres.add(g)
+                        }
+                    }
                 }
             }
 
@@ -761,22 +775,17 @@ class DesktopAuraCoreRepository(
                 }
             }
 
-            // 5. AuraMusicEngine library tracks (non-fatal if AuraMusicEngine is empty/disabled — never discard AuraSync!)
+            // 5. AuraMusicEngine / AuraServer library tracks (supports both V1 `tracks` and legacy `items`)
             val tracks = mutableListOf<TrackItem>()
             var offset = 0
             val pageSize = 500
             val maxTracks = 2500
             while (offset < maxTracks) {
-                val tracksRaw = httpGet(baseUrl, "/api/library/tracks?limit=$pageSize&offset=$offset&sort=added_desc", token)
+                val pageRes = fetchTracksPageLocked(baseUrl, token, mediaBase, "", "", pageSize, offset, likedIds)
                     ?: break
-                val tracksJson = runCatching { JSONObject(tracksRaw) }.getOrNull() ?: break
-                val trackItems = tracksJson.optJSONArray("items") ?: JSONArray()
-                if (trackItems.length() == 0) break
-                for (i in 0 until trackItems.length()) {
-                    val obj = trackItems.optJSONObject(i) ?: continue
-                    parseAmcTrack(mediaBase, obj, tracks.size + 1, likedIds)?.let(tracks::add)
-                }
-                if (trackItems.length() < pageSize) break
+                if (pageRes.first.isEmpty()) break
+                tracks.addAll(pageRes.first)
+                if (pageRes.first.size < pageSize || tracks.size >= pageRes.second) break
                 offset += pageSize
             }
 
@@ -804,16 +813,18 @@ class DesktopAuraCoreRepository(
                 matched?.copy(number = idx + 1, isLiked = true) ?: t
             }
 
-            // 6. Albums
+            // 6. Albums (supports both AuraServer V1 `albums` without `id` and legacy `items`)
             val albums = mutableListOf<AlbumItem>()
             httpGet(baseUrl, "/api/library/albums?sort=recent&limit=500", token)?.let { raw ->
                 runCatching {
-                    val items = JSONObject(raw).optJSONArray("items") ?: JSONArray()
+                    val root = JSONObject(raw)
+                    val items = root.optJSONArray("albums") ?: root.optJSONArray("items") ?: JSONArray()
                     for (i in 0 until items.length()) {
                         val obj = items.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
                         val title = obj.optString("title").ifBlank { "Uten tittel" }
                         val artist = obj.optString("artist").ifBlank { "Ukjent artist" }
+                        val id = obj.optString("id").takeIf { it.isNotBlank() }
+                            ?: "${artist.trim().lowercase()}|${title.trim().lowercase()}".hashCode().toUInt().toString(16)
                         val year = obj.optInt("year", 0).let { if (it > 0) it.toString() else "" }
                         val coverRel = obj.optString("cover_url", "")
                         val coverUrl = if (coverRel.isNotBlank()) buildCoverUrl(mediaBase, coverRel) else ""
@@ -823,7 +834,7 @@ class DesktopAuraCoreRepository(
                                 title = title,
                                 artist = artist,
                                 year = year.ifBlank { "FLAC" },
-                                format = "FLAC • AuraMusicEngine",
+                                format = "FLAC • AuraServer",
                                 artwork = paletteForKey("$artist|$title"),
                                 coverUrl = coverUrl,
                                 artistId = obj.optString("artist_id", ""),
@@ -833,6 +844,18 @@ class DesktopAuraCoreRepository(
                     }
                 }
             }
+            val derivedArtists = tracks
+                .groupBy { it.artist.substringBefore(",").trim().ifBlank { "Unknown Artist" } }
+                .entries
+                .sortedByDescending { it.value.size }
+                .map { (artistName, list) ->
+                    no.aura.amp.desktop.model.ArtistSummary(
+                        name = artistName,
+                        imageUrl = list.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty(),
+                        artwork = paletteForKey(artistName),
+                        trackCount = list.size,
+                    )
+                }
 
             val updatedInfo = loadSavedInfo().copy(
                 artistsCount = artistsCount.takeIf { it > 0 } ?: tracks.map { it.artist }.distinct().size,
@@ -915,11 +938,17 @@ class DesktopAuraCoreRepository(
                     followedArtists = resolvedFollows,
                     remoteProfiles = remoteProfiles,
                     musicVideos = musicVideos,
+                    artists = derivedArtists,
+                    genres = discoveredGenres.toList(),
+                    serverUnavailable = false,
                     deletedPlaylistIds = resolvedDeletedIds,
                     connectionInfo = updatedInfo,
                 )
             )
         } catch (e: Exception) {
+            _connectionInfo.value = _connectionInfo.value.copy(
+                statusMessage = "AuraCore utilgjengelig — lokal musikk og Eclipse fungerer fortsatt",
+            )
             Result.failure(e)
         }
     }
@@ -961,6 +990,71 @@ class DesktopAuraCoreRepository(
         proxyCoreStream(upstream, token)
     }
 
+    override suspend fun fetchTracksPage(
+        query: String,
+        genre: String,
+        limit: Int,
+        offset: Int,
+    ): Result<PagedAuraCoreTracks> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("AuraCore ikke tilkoblet"))
+        val plainUrl = vault.get(AuraCoreTls.KEY_PLAIN_URL)
+        val mediaBase = AuraCoreTls.mediaBase(plainUrl, baseUrl)
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildLibraryTracksRequest(
+            baseUrl = baseUrl,
+            token = token,
+            query = query.takeIf { it.isNotBlank() },
+            genre = genre.takeIf { it.isNotBlank() },
+            limit = limit,
+            offset = offset,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299 || body.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("AuraCore tracks unavailable (HTTP $code)"))
+        }
+        val json = JSONObject(body)
+        val arr = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+        val list = mutableListOf<TrackItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            parseAmcTrack(mediaBase, obj, offset + list.size + 1, emptySet())?.let(list::add)
+        }
+        val total = json.optInt("total", list.size)
+        Result.success(PagedAuraCoreTracks(list, total, offset, limit))
+    }
+
+    private fun fetchTracksPageLocked(
+        baseUrl: String,
+        token: String,
+        mediaBase: String,
+        query: String,
+        genre: String,
+        limit: Int,
+        offset: Int,
+        likedIds: Set<String>,
+    ): Pair<List<TrackItem>, Int>? {
+        val path = buildString {
+            append("/api/library/tracks?limit=$limit&offset=$offset&sort=added_desc")
+            if (query.isNotBlank()) append("&q=").append(URLEncoder.encode(query, "UTF-8"))
+            if (genre.isNotBlank()) append("&genre=").append(URLEncoder.encode(genre, "UTF-8"))
+        }
+        val raw = httpGet(baseUrl, path, token) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val arr = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+        val list = mutableListOf<TrackItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            parseAmcTrack(mediaBase, obj, offset + list.size + 1, likedIds)?.let(list::add)
+        }
+        val total = json.optInt("total", list.size)
+        return list to total
+    }
+
     override suspend fun search(query: String): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
         val baseUrl = vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
@@ -975,7 +1069,10 @@ class DesktopAuraCoreRepository(
             if (json.optBoolean("superseded", false)) return@withContext Result.success(emptyList())
             val mediaBase = AuraCoreTls.mediaBase(plainUrl, baseUrl)
             val libTracks = mutableListOf<TrackItem>()
-            val tracksArr = json.optJSONObject("library")?.optJSONArray("tracks") ?: JSONArray()
+            val tracksArr = json.optJSONArray("tracks")
+                ?: json.optJSONObject("library")?.optJSONArray("tracks")
+                ?: json.optJSONArray("items")
+                ?: JSONArray()
             for (i in 0 until tracksArr.length()) {
                 val obj = tracksArr.optJSONObject(i) ?: continue
                 parseAmcTrack(mediaBase, obj, i + 1, emptySet())?.let(libTracks::add)
@@ -1774,29 +1871,36 @@ class DesktopAuraCoreRepository(
     ): TrackItem? {
         val rawId = item.optString("id").takeIf { it.isNotBlank() } ?: return null
         val fullId = "amc:$rawId"
-        val title = item.optString("title").ifBlank { "Uten tittel" }
-        val artist = item.optString("artist").ifBlank { "Ukjent artist" }
+        val fileStem = item.optString("file_name").substringBeforeLast('.').trim()
+        val title = item.optString("title").ifBlank { fileStem }.ifBlank { "Uten tittel" }
+        val artist = item.optString("artist").ifBlank { item.optString("album_artist") }.ifBlank { "Ukjent artist" }
         val album = item.optString("album", "")
-        val coverRel = item.optString("cover_url", "")
+        val artId = item.optString("artwork_id", "").trim()
+        val coverRel = item.optString("cover_url", "").ifBlank {
+            if (artId.isNotBlank()) "/api/library/cover/$artId" else "/api/library/cover/$rawId"
+        }
         val coverUrl = if (coverRel.isNotBlank()) buildCoverUrl(mediaBase, coverRel) else ""
         val streamRel = item.optString("stream_url", "").ifBlank { "/api/library/stream/$rawId" }
         val rawStreamUrl = resolveUrl(mediaBase, streamRel)
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
-        // Route AuraMusicEngine audio through AuraStreamProxy so libVLC gets Range-206 HTTP with Bearer auth & pinned TLS!
+        // Route AuraMusicEngine / AuraServer audio through AuraStreamProxy so libVLC gets Range-206 HTTP with Bearer auth & pinned TLS!
         val streamUrl = if (rawStreamUrl.isNotBlank()) {
             proxyCoreStream(rawStreamUrl, token)
         } else {
             ""
         }
-        val durationMs = item.optLong("duration_ms", 0L)
-        val format = item.optString("format", "").uppercase().ifBlank { "FLAC" }
-        val bitrate = item.optInt("bitrate", 0)
-        val sampleRate = item.optInt("sample_rate", 0)
+        val durationMs = item.optLong("duration_ms", 0L).takeIf { it > 0L }
+            ?: (item.optLong("duration_seconds", 0L) * 1000L)
+        val format = item.optString("codec").ifBlank {
+            item.optString("format").ifBlank { item.optString("extension") }
+        }.uppercase().ifBlank { "FLAC" }
+        val bitrateKbps = item.optInt("bitrate_kbps", 0).takeIf { it > 0 } ?: (item.optInt("bitrate", 0) / 1000)
+        val sampleRate = item.optInt("sample_rate_hz", 0).takeIf { it > 0 } ?: item.optInt("sample_rate", 0)
         val quality = buildList {
             add(format)
             if (sampleRate > 0) add("${sampleRate / 1000} kHz")
-            if (bitrate > 0) add("${bitrate / 1000} kbps")
-        }.joinToString(" • ").ifBlank { "FLAC • AuraMusicEngine" }
+            if (bitrateKbps > 0) add("$bitrateKbps kbps")
+        }.joinToString(" • ").ifBlank { "FLAC • AuraServer" }
 
         return TrackItem(
             id = fullId,

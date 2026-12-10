@@ -407,22 +407,38 @@ object AmcManager {
         }
     }
 
-    /** Fetches summary information from AMC library. */
+    /** Fetches summary information from AMC / AuraServer library (falls back to /api/media/overview). */
     suspend fun fetchLibrarySummary(context: Context): Result<AmcLibrarySummary> = withContext(Dispatchers.IO) {
         val baseUrl = UserPreferences.getAmcServerUrl(context)
         val token = UserPreferences.getAmcAccessToken(context)
         if (baseUrl.isBlank() || token.isBlank()) return@withContext Result.failure(Exception("Not connected to AMC."))
 
         try {
-            val jsonStr = httpGet(context, baseUrl, "/api/library", token) ?: return@withContext Result.failure(Exception("AMC did not answer."))
-            val json = JSONObject(jsonStr)
+            val libStr = httpGet(context, baseUrl, "/api/library", token)
+            if (libStr != null) {
+                val json = JSONObject(libStr)
+                val summary = AmcLibrarySummary(
+                    version = json.optString("version", ""),
+                    artists = json.optInt("artists", 0),
+                    albums = json.optInt("albums", 0),
+                    tracks = json.optInt("tracks", 0),
+                    scannedAt = json.optString("scanned_at", ""),
+                    scanning = json.optBoolean("scanning", false)
+                )
+                _librarySummary.value = summary
+                return@withContext Result.success(summary)
+            }
+            val ovStr = httpGet(context, baseUrl, "/api/media/overview?kind=audio&limit=1", token)
+                ?: return@withContext Result.failure(Exception("AuraServer did not answer."))
+            val ov = JSONObject(ovStr)
+            val audioTracks = ov.optJSONObject("counts")?.optInt("audio", 0) ?: 0
             val summary = AmcLibrarySummary(
-                version = json.optString("version", ""),
-                artists = json.optInt("artists", 0),
-                albums = json.optInt("albums", 0),
-                tracks = json.optInt("tracks", 0),
-                scannedAt = json.optString("scanned_at", ""),
-                scanning = json.optBoolean("scanning", false)
+                version = UserPreferences.getAuraCoreVersion(context),
+                artists = 0,
+                albums = 0,
+                tracks = audioTracks,
+                scannedAt = "",
+                scanning = ov.optJSONObject("scan_progress")?.optBoolean("scanning", false) ?: false,
             )
             _librarySummary.value = summary
             Result.success(summary)
@@ -431,7 +447,72 @@ object AmcManager {
         }
     }
 
-    /** Fetches music tracks from AMC library with pagination, sorting and filters. */
+    data class PagedAmcTracks(
+        val tracks: List<Track>,
+        val total: Int,
+        val offset: Int,
+        val limit: Int,
+    )
+
+    data class AmcArtistSummary(
+        val name: String,
+        val trackCount: Int,
+        val coverUrl: String = "",
+    )
+
+    /** Fetches paginated music tracks from AuraServer/AMC (`tracks` V1 or `items` legacy). */
+    suspend fun fetchTracksPage(
+        context: Context,
+        query: String = "",
+        sort: String = "added_desc",
+        genre: String = "",
+        limit: Int = 100,
+        offset: Int = 0,
+    ): Result<PagedAmcTracks> = withContext(Dispatchers.IO) {
+        val baseUrl = UserPreferences.getAmcServerUrl(context)
+        val token = UserPreferences.getAmcAccessToken(context)
+        if (baseUrl.isBlank() || token.isBlank()) return@withContext Result.failure(Exception("Not connected to AuraServer."))
+        runCatching {
+            val q = StringBuilder("/api/library/tracks?limit=$limit&offset=$offset")
+            if (query.isNotBlank()) q.append("&q=").append(URLEncoder.encode(query.trim(), "UTF-8"))
+            if (sort.isNotBlank()) q.append("&sort=$sort")
+            if (genre.isNotBlank()) q.append("&genre=").append(URLEncoder.encode(genre.trim(), "UTF-8"))
+            val jsonStr = httpGet(context, baseUrl, q.toString(), token)
+                ?: throw IllegalStateException("AuraServer unavailable")
+            val json = JSONObject(jsonStr)
+            val items = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+            val mediaBase = AuraCoreTls.mediaBase(context, baseUrl)
+            val list = mutableListOf<Track>()
+            for (i in 0 until items.length()) {
+                val obj = items.optJSONObject(i) ?: continue
+                parseAmcTrack(context, mediaBase, obj)?.let(list::add)
+            }
+            val total = json.optInt("total", list.size)
+            PagedAmcTracks(list, total, offset, limit)
+        }
+    }
+
+    suspend fun fetchArtists(context: Context): List<AmcArtistSummary> {
+        val list = _libraryTracks.value.ifEmpty { fetchMusic(context, limit = 500) }
+        return list.groupBy { it.artist.substringBefore(",").trim().ifBlank { "Unknown Artist" } }
+            .entries.sortedByDescending { it.value.size }
+            .map { (name, tracks) ->
+                AmcArtistSummary(name = name, trackCount = tracks.size, coverUrl = tracks.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty())
+            }
+    }
+
+    suspend fun fetchGenres(context: Context): List<String> = withContext(Dispatchers.IO) {
+        val baseUrl = UserPreferences.getAmcServerUrl(context)
+        val token = UserPreferences.getAmcAccessToken(context)
+        if (baseUrl.isBlank() || token.isBlank()) return@withContext emptyList()
+        val raw = httpGet(context, baseUrl, "/api/media/overview?kind=audio&limit=1", token) ?: return@withContext emptyList()
+        runCatching {
+            val arr = JSONObject(raw).optJSONArray("genres") ?: return@runCatching emptyList()
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { g -> g.isNotBlank() } }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Fetches music tracks from AMC / AuraServer library with pagination, sorting and filters. */
     suspend fun fetchMusic(
         context: Context,
         sort: String = "added_desc",
@@ -452,7 +533,7 @@ object AmcManager {
 
             val jsonStr = httpGet(context, baseUrl, q.toString(), token) ?: return@withContext emptyList()
             val json = JSONObject(jsonStr)
-            val items = json.optJSONArray("items") ?: JSONArray()
+            val items = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
             val mediaBase = AuraCoreTls.mediaBase(context, baseUrl)
             val list = mutableListOf<Track>()
             for (i in 0 until items.length()) {
@@ -468,7 +549,7 @@ object AmcManager {
         }
     }
 
-    /** Fetches albums from AMC library sorted by: recent, name, or year. */
+    /** Fetches albums from AMC / AuraServer library (`albums` V1 or `items` legacy). */
     suspend fun fetchAlbums(context: Context, sort: String = "recent"): List<AmcAlbumItem> = withContext(Dispatchers.IO) {
         val baseUrl = UserPreferences.getAmcServerUrl(context)
         val token = UserPreferences.getAmcAccessToken(context)
@@ -477,16 +558,22 @@ object AmcManager {
         try {
             val jsonStr = httpGet(context, baseUrl, "/api/library/albums?sort=$sort&limit=500", token) ?: return@withContext emptyList()
             val json = JSONObject(jsonStr)
-            val items = json.optJSONArray("items") ?: JSONArray()
+            val items = json.optJSONArray("albums") ?: json.optJSONArray("items") ?: JSONArray()
             val mediaBase = AuraCoreTls.mediaBase(context, baseUrl)
             val list = mutableListOf<AmcAlbumItem>()
             for (i in 0 until items.length()) {
                 val obj = items.optJSONObject(i) ?: continue
-                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
                 val title = obj.optString("title").ifBlank { "Untitled Album" }
                 val artist = obj.optString("artist").ifBlank { "Unknown Artist" }
+                val id = obj.optString("id").takeIf { it.isNotBlank() }
+                    ?: "${artist.trim().lowercase()}|${title.trim().lowercase()}".hashCode().toUInt().toString(16)
                 val coverRel = obj.optString("cover_url", "")
-                val coverUrl = if (MobileAuraGuard.active(context)) MobileAuraGuard.media(context, coverRel) else buildCoverUrl(mediaBase, coverRel)
+                val coverUrl = when {
+                    MobileAuraGuard.active(context) -> MobileAuraGuard.media(context, coverRel)
+                    coverRel.startsWith("/api/") && mediaBase.startsWith("https://", ignoreCase = true) ->
+                        AuraCoreTls.playerUrl(context, coverRel).ifBlank { buildCoverUrl(mediaBase, coverRel) }
+                    else -> buildCoverUrl(mediaBase, coverRel)
+                }
 
                 list.add(
                     AmcAlbumItem(
@@ -498,7 +585,7 @@ object AmcManager {
                         genre = obj.optString("genre", ""),
                         trackCount = obj.optInt("track_count", 0),
                         coverUrl = coverUrl,
-                        hasCover = obj.optBoolean("has_cover", false)
+                        hasCover = obj.optBoolean("has_cover", coverRel.isNotBlank())
                     )
                 )
             }
@@ -535,10 +622,13 @@ object AmcManager {
 
             val apiError = json.optString("error").takeIf { it.isNotBlank() }
 
-            // 1. Library tracks
+            // 1. Library tracks (AuraServer V1 top-level `tracks` or legacy `library.tracks` / `items`)
             val libTracks = mutableListOf<Track>()
             val libObj = json.optJSONObject("library")
-            val tracksArr = libObj?.optJSONArray("tracks") ?: JSONArray()
+            val tracksArr = json.optJSONArray("tracks")
+                ?: libObj?.optJSONArray("tracks")
+                ?: json.optJSONArray("items")
+                ?: JSONArray()
             for (i in 0 until tracksArr.length()) {
                 val obj = tracksArr.optJSONObject(i) ?: continue
                 parseAmcTrack(context, AuraCoreTls.mediaBase(context, baseUrl), obj)?.let(libTracks::add)
@@ -926,15 +1016,25 @@ object AmcManager {
 
     private fun parseAmcTrack(context: Context, baseUrl: String, item: JSONObject): Track? {
         val rawId = item.optString("id").takeIf { it.isNotBlank() } ?: return null
-        val title = item.optString("title").ifBlank { "Untitled" }
-        val artist = item.optString("artist").ifBlank { "Unknown Artist" }
+        val fileStem = item.optString("file_name").substringBeforeLast('.').trim()
+        val title = item.optString("title").ifBlank { fileStem }.ifBlank { "Untitled" }
+        val artist = item.optString("artist").ifBlank { item.optString("album_artist") }.ifBlank { "Unknown Artist" }
         val album = item.optString("album", "")
-        val coverRel = item.optString("cover_url", "")
-        val coverUrl = if (MobileAuraGuard.active(context)) MobileAuraGuard.media(context, coverRel) else buildCoverUrl(baseUrl, coverRel)
-        val streamRel = item.optString("stream_url", "")
+        val artId = item.optString("artwork_id", "").trim()
+        val coverRel = item.optString("cover_url", "").ifBlank {
+            if (artId.isNotBlank()) "/api/library/cover/$artId" else "/api/library/cover/$rawId"
+        }
+        val coverUrl = when {
+            MobileAuraGuard.active(context) -> MobileAuraGuard.media(context, coverRel)
+            coverRel.startsWith("/api/") && baseUrl.startsWith("https://", ignoreCase = true) ->
+                AuraCoreTls.playerUrl(context, coverRel).ifBlank { buildCoverUrl(baseUrl, coverRel) }
+            else -> buildCoverUrl(baseUrl, coverRel)
+        }
+        val streamRel = item.optString("stream_url", "").ifBlank { "/api/library/stream/$rawId" }
         val streamUrl = if (MobileAuraGuard.active(context)) MobileAuraGuard.media(context, streamRel)
         else AuraCoreTls.playerUrl(context, streamRel)
-        val durationMs = item.optLong("duration_ms", 0L)
+        val durationMs = item.optLong("duration_ms", 0L).takeIf { it > 0L }
+            ?: (item.optLong("duration_seconds", 0L) * 1000L)
 
         return Track(
             id = "amc:$rawId",

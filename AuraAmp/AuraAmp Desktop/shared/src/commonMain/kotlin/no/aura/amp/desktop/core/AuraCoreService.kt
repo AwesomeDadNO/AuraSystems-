@@ -71,6 +71,13 @@ data class MusicVideoItem(
     val artwork: ArtworkPalette,
 )
 
+data class PagedAuraCoreTracks(
+    val tracks: List<TrackItem>,
+    val total: Int,
+    val offset: Int,
+    val limit: Int,
+)
+
 data class AuraCoreLibraryData(
     val tracks: List<TrackItem>,
     val albums: List<AlbumItem>,
@@ -80,6 +87,9 @@ data class AuraCoreLibraryData(
     val followedArtists: List<FollowedArtist>,
     val remoteProfiles: List<UserProfile>,
     val musicVideos: List<MusicVideoItem> = emptyList(),
+    val artists: List<no.aura.amp.desktop.model.ArtistSummary> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val serverUnavailable: Boolean = false,
     val deletedPlaylistIds: Set<String> = emptySet(),
     val connectionInfo: AuraCoreConnectionInfo,
 )
@@ -99,6 +109,12 @@ interface AuraCoreRepository {
     suspend fun turnOffTailnet() {}
     suspend fun setAuraGuardWanted(enabled: Boolean): Boolean = false
     suspend fun loadLibrary(): Result<AuraCoreLibraryData>
+    suspend fun fetchTracksPage(
+        query: String = "",
+        genre: String = "",
+        limit: Int = 100,
+        offset: Int = 0,
+    ): Result<PagedAuraCoreTracks> = Result.success(PagedAuraCoreTracks(emptyList(), 0, offset, limit))
     fun isLiveProxyUrl(url: String): Boolean = false
     suspend fun resolveTrackStreamUrl(track: TrackItem): String = track.streamUrl
     suspend fun search(query: String): Result<List<TrackItem>>
