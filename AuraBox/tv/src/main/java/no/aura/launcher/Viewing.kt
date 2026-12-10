@@ -202,40 +202,21 @@ internal suspend fun resumeTitle(item: ResumeItem): TmdbTitle? {
 }
 
 @Composable
-internal fun ContinueShelf(
-    items: List<ResumeItem>, menu: FocusRequester, onFocused: (FocusRequester) -> Unit, onOpen: (ResumeItem) -> Unit,
-) {
-    val fullContinue = t("Continue watching")
-    val sidebarContinue = if (fullContinue.length > 15) t("Continue") else fullContinue
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            Icon(painterResource(R.drawable.aura_resume), null, Modifier.size(16.dp), tint = Color(0xFF959CA3))
-            Text(sidebarContinue, color = Color(0xFF959CA3), fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        }
-        items.take(ContinueSidebarLimit).forEach { item ->
-            key(item.id) {
-                ResumeCard(item, Modifier.fillMaxWidth().aspectRatio(16f / 9f).focusProperties { left = menu },
-                    portrait = false, onFocused, onOpen)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun ContinueRow(
     items: List<ResumeItem>, menu: FocusRequester, onFocused: (FocusRequester) -> Unit, onOpen: (ResumeItem) -> Unit,
+    landscape: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(t("Continue watching"), fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            itemsIndexed(items.take(ContinueHistoryLimit), key = { _, item -> item.id }) { index, item ->
-                val edge = if (index == 0) Modifier.focusProperties { left = menu } else Modifier
-                ResumeCard(item, edge.size(TvPosterWidth, TvPosterHeight), portrait = true, onFocused, onOpen)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cardWidth = (maxWidth - 40.dp) / 4.5f
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(t("Continue watching"), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(items.take(ContinueHistoryLimit), key = { _, item -> item.id }) { index, item ->
+                    val edge = if (landscape) Modifier.focusProperties { left = if (index == 0) FocusRequester.Cancel else FocusRequester.Default }
+                        else if (index == 0) Modifier.focusProperties { left = menu } else Modifier
+                    val card = if (landscape) edge.width(cardWidth).aspectRatio(16f / 9f) else edge.size(TvPosterWidth, TvPosterHeight)
+                    ResumeCard(item, card, portrait = !landscape, onFocused, onOpen)
+                }
             }
         }
     }

@@ -289,8 +289,8 @@ internal fun HomeHeroCarousel(
             else -> false
         }
     }) {
-        val peek = if (items.size > 1) maxWidth * .17f else 0.dp
-        val fullHeight = ((maxWidth - peek) * .515f).coerceIn(160.dp, 520.dp)
+        val peek = maxWidth * .085f
+        val fullHeight = ((maxWidth - peek * 2) * .39f).coerceIn(160.dp, 365.dp)
         val targetHeight = if (compact) (fullHeight * .62f).coerceAtLeast(160.dp) else fullHeight
         val height = if (listState != null) {
             animateDpAsState(targetHeight, tween(durationMillis = 320), label = "Home hero height").value
@@ -310,18 +310,21 @@ internal fun HomeHeroCarousel(
         }.value
         val trailer = detail?.takeIf { it.ref == current.ref }?.trailerKey
         Box(Modifier.fillMaxWidth().height(height + 20.dp)) {
-            for (offset in minOf(2, items.lastIndex) downTo 1) {
-                val behind = items[nextHeroIndex(index, items.size, offset)]
-                val inset = if (offset == 1 && items.size > 2) peek * .48f else 0.dp
-                Box(Modifier.align(Alignment.BottomEnd).padding(end = inset, bottom = 22.dp)
-                    .width(peek + 84.dp).height(height * (if (offset == 1) .85f else .75f))
-                    .clip(shape).background(SurfaceColor).clickable { index = nextHeroIndex(index, items.size, offset) }) {
-                    AsyncImage(TmdbImages.url(TmdbImages.HERO, behind.backdropPath ?: behind.posterPath), behind.title,
-                        Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (offset == 1) .24f else .52f)))
+            if (items.size > 1) {
+                for (offset in listOf(-1, 1)) {
+                    val neighbor = nextHeroIndex(index, items.size, offset)
+                    val behind = items[neighbor]
+                    val alignment = if (offset < 0) Alignment.BottomStart else Alignment.BottomEnd
+                    Box(Modifier.align(alignment).padding(bottom = 22.dp)
+                        .width(peek + 70.dp).height(height * .83f)
+                        .clip(shape).background(SurfaceColor).clickable { index = neighbor }) {
+                        AsyncImage(TmdbImages.url(TmdbImages.HERO, behind.backdropPath ?: behind.posterPath), behind.title,
+                            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .24f)))
+                    }
                 }
             }
-            Box(Modifier.align(Alignment.BottomStart).padding(end = peek).fillMaxWidth().height(height)
+            Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = peek).fillMaxWidth().height(height)
                 .clip(shape).background(SurfaceColor)) {
                 Crossfade(current, animationSpec = tween(380), label = "Featured artwork") { title ->
                     AsyncImage(TmdbImages.url(TmdbImages.HERO, title.backdropPath ?: title.posterPath),

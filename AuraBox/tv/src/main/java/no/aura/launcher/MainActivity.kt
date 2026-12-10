@@ -13,13 +13,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import no.aura.os.v2.mediaserver.ServerPlayback
 import no.aura.box.HomeRow
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -379,7 +379,8 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
         while (auraCore?.server != null && auraSync.auraAutoSync) { refreshAuraSync(); delay(10_000) }
     }
     var page by remember { mutableStateOf(Destination.Home) }
-    var menuItem by remember { mutableStateOf<Destination?>(null) }
+    var menuItem by remember { mutableStateOf<String?>(null) }
+    var lastMenuItem by remember { mutableStateOf<String?>(null) }
     var catalog by remember { mutableStateOf<Sections?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<TmdbTitle?>(null) }
@@ -462,7 +463,8 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
     }
     fun defaultHomeRow(row: HomeRow): Boolean = when (row) {
         HomeRow.Watchlist -> true
-        HomeRow.Continue, HomeRow.Movies, HomeRow.Series -> false
+        HomeRow.Continue -> true
+        HomeRow.Movies, HomeRow.Series -> false
         else -> row.shown
     }
     fun setFavoriteAppsOnTop(onTop: Boolean) {
@@ -728,55 +730,75 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                 )
             }
         } else {
-        Column(Modifier.fillMaxSize().padding(start = 188.dp, end = 34.dp, top = 4.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 30.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth().height(57.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    var categories by remember { mutableStateOf(false) }
-                    Box {
-                        HeaderControl(if (child) t(profiles.options(profiles.active).age.label) else if (page == Destination.Shows) t("TV Shows") else t("Movies"), Icons.Outlined.KeyboardArrowDown, modifier = Modifier.focusRequester(categoryFocus)) { if (child) page = Destination.Home else categories = true }
-                        DropdownMenu(expanded = categories, onDismissRequest = { categories = false }) {
-                            listOf(Destination.Movies, Destination.Shows).forEach { destination ->
-                                DropdownMenuItem(text = { Text(destination.label) }, onClick = {
-                                    categories = false
-                                    detailParents.clear()
-                                    details = null
-                                    resume = null
-                                    search = false
-                                    allApps = false
-                                    homeGenre = null
-                                    page = destination
-                                })
+                Icon(painterResource(R.drawable.aurabox_film_mark), "AuraBox", Modifier.size(25.dp), tint = Color.Unspecified)
+                Text("AuraBox", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                TvTopDestinations(
+                    modifier = Modifier.weight(1f),
+                    page = page,
+                    entry = menu,
+                    categoryFocus = categoryFocus,
+                    lastFocused = lastMenuItem,
+                    focused = menuItem,
+                    onFocus = { id ->
+                        menuItem = id
+                        if (id != null) lastMenuItem = id
+                    },
+                    destinations = visiblePages,
+                    menuOrder = menuOrder,
+                    plugins = pluginPages,
+                    activePlugin = pluginPage?.key,
+                    onPlugin = {
+                        detailParents.clear()
+                        details = null
+                        resume = null
+                        homeGenre = null
+                        search = false
+                        allApps = false
+                        returnTarget = entry
+                        page = Destination.Home
+                        pluginKey = it.key
+                        scope.launch { withFrameNanos { }; returnToContent() }
+                    },
+                    onNavigate = { destination ->
+                        pluginKey = null
+                        when (destination) {
+                            Destination.Music -> if (ampAvailability.installed) { auraAmp?.open() }
+                            Destination.Profile -> profilePicker = true
+                            Destination.Settings -> settings = true
+                            else -> {
+                                detailParents.clear()
+                                details = null
+                                resume = null
+                                homeGenre = null
+                                search = false
+                                allApps = false
+                                if (page == destination) resetPagePosition() else page = destination
                             }
                         }
-                    }
-                    Surface(onClick = { detailParents.clear(); details = null; resume = null; allApps = false; if (!search) query = ""; search = true },
-                        modifier = Modifier.weight(1f, fill = false).widthIn(max = 380.dp),
-                        color = HeaderBackground, contentColor = Color.White, shape = RoundedCornerShape(12.dp)) {
-                        Row(Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 11.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Icon(Icons.Outlined.Search, null, Modifier.size(17.dp), tint = Color(0xFF959CA3))
-                            Text(t("Search movies or series"), color = Color(0xFF959CA3), fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                    },
+                )
+                if (!child) TopBarAction(null, Icons.Outlined.Apps, Modifier.focusRequester(allAppsButton),
+                    active = allApps, description = t("All apps")) {
+                    if (allApps) closeAllApps() else {
+                        detailParents.clear()
+                        details = null
+                        resume = null
+                        search = false
+                        returnTarget = entry
+                        allApps = true
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    if (!child) TopBarAction(null, Icons.Outlined.Apps, Modifier.focusRequester(allAppsButton),
-                        active = allApps, description = t("All apps")) {
-                        if (allApps) closeAllApps() else {
-                            detailParents.clear()
-                            details = null
-                            resume = null
-                            search = false
-                            returnTarget = entry
-                            allApps = true
-                        }
-                    }
-                    TopBarAction(null, Icons.Outlined.Settings, Modifier.focusRequester(settingsButton),
-                        active = settings || personalSettings, description = t("Settings")) {
-                        if (canSettings) settings = true else personalSettings = true
+                    TopBarAction(null, Icons.Outlined.Search, description = t("Search movies or series")) {
+                        detailParents.clear()
+                        details = null
+                        resume = null
+                        allApps = false
+                        if (!search) query = ""
+                        search = true
                     }
                     val alertKeys = saved + imported + history.watched.mapNotNull { key ->
                         key.split(':').takeIf { it.size == 5 }?.take(3)?.joinToString(":")
@@ -794,6 +816,10 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                             }
                         }
 
+                    }
+                    TopBarAction(null, Icons.Outlined.Settings, Modifier.focusRequester(settingsButton),
+                        active = settings || personalSettings, description = t("Settings")) {
+                        if (canSettings) settings = true else personalSettings = true
                     }
                     no.aura.box.ProfileAvatarButton(profiles.avatar(profiles.active), profiles.photo(profiles.active),
                         t("Profile") + " · " + profiles.users[profiles.active].orEmpty(), 37.dp) { profilePicker = true }
@@ -1020,6 +1046,9 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         HomeHeroCarousel(heroes, homeGenres, menu, entry, { returnTarget = it }, homeState, liked, ::toggleFeaturedLike,
                             categoryFocus, compact = genre != null, emptyLabel = genre?.name) { details = it }
                     }
+                    if (HomeRow.Continue in arrangedHomeRows && continueWatching.isNotEmpty()) item("home-continue") {
+                        ContinueRow(continueWatching, menu, { returnTarget = it }, ::openResume, landscape = true)
+                    }
                     if (choices.isNotEmpty()) item(key = "home-genres") {
                         LazyRow(state = homeCategoryState, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             item("trending") {
@@ -1062,7 +1091,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         return@LazyColumn
                     }
                     for (row in arrangedHomeRows) {
-                        if (row == HomeRow.Music && musicAtTop) continue
+                        if (row == HomeRow.Continue || row == HomeRow.Music && musicAtTop) continue
                         val items = when (row) {
                             HomeRow.Watchlist -> watchlist
                             HomeRow.Trending -> popular
@@ -1075,9 +1104,6 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                         }
                         when (row) {
                             HomeRow.Apps -> if (!favoriteAboveHero) item("favorite-apps") { favoriteRow() }
-                            HomeRow.Continue -> if (continueWatching.isNotEmpty()) item("home-continue") {
-                                ContinueRow(continueWatching, menu, { returnTarget = it }, ::openResume)
-                            }
                             HomeRow.Music -> if (auraAmp != null) item("auraamp-companion") {
                                 no.aura.box.AuraAmpHomeWidget(auraAmp, ampAvailability.playback, Modifier.focusProperties { left = menu })
                             }
@@ -1107,46 +1133,7 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
                 }
             }
         }
-        NavigationRail(page, menuItem, menu, Modifier.align(Alignment.CenterStart), { menuItem = it },
-            destinations = visiblePages, menuOrder = menuOrder,
-            expanded = true,
-            plugins = pluginPages,
-            activePlugin = pluginPage?.key,
-            onPlugin = {
-                detailParents.clear()
-                details = null
-                resume = null
-                homeGenre = null
-                search = false
-                allApps = false
-                returnTarget = entry
-                page = Destination.Home
-                pluginKey = it.key
-                scope.launch { withFrameNanos { }; returnToContent() }
-            },
-            sidebar = {
-                if (continueWatching.isNotEmpty()) {
-                    ContinueShelf(continueWatching, menu, { returnTarget = it }, ::openResume)
-                }
-            },
-            onRight = if (search && details == null) null else { { if (details != null) detailEntry.requestFocus() else returnToContent() } },
-        ) { destination ->
-            pluginKey = null
-            when (destination) {
-                Destination.Music -> if (ampAvailability.installed) { auraAmp?.open() }
-                Destination.Profile -> profilePicker = true
-                Destination.Settings -> settings = true
-                else -> {
-                    detailParents.clear()
-                    details = null
-                    resume = null
-                    homeGenre = null
-                    search = false
-                    allApps = false
-                    if (page == destination) resetPagePosition() else page = destination
-                }
-            }
-        }
+
         }
     }
     }
@@ -1280,155 +1267,93 @@ private fun AuraLauncher(resumeCount: Int, simkl: Simkl, history: ViewingHistory
 
 private val HeaderBackground: Color @Composable get() = LocalAuraAppearance.current.panel
 
-@Composable
-private fun HeaderControl(label: String?, icon: ImageVector, description: String? = label, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    var focused by remember { mutableStateOf(false) }
-    Surface(onClick = onClick, modifier = modifier.onFocusChanged { focused = it.isFocused },
-        color = HeaderBackground, contentColor = Color.White, shape = shape,
-        border = if (focused) androidx.compose.foundation.BorderStroke(2.dp, Color.White) else null) {
-        Row(Modifier.height(37.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(icon, if (label == null) description else null, Modifier.size(17.dp))
-            if (label != null) Text(label, fontSize = 12.sp, maxLines = 1)
-        }
-    }
-}
-
 private fun tvMenuEntries(destinations: List<Destination>, plugins: List<no.aura.box.AuraPluginPage>) =
-    destinations.filterNot { it in setOf(Destination.Movies, Destination.Shows, Destination.Live, Destination.Profile, Destination.Settings) }
+    destinations.filterNot { it in setOf(Destination.Profile, Destination.Settings) }
         .map { no.aura.box.MenuEntry(it.name, it.label, it.icon) } +
         plugins.map { no.aura.box.MenuEntry("plugin:${it.key}", t(it.title), it.icon) }
 
+internal fun restoreTvNavId(ids: List<String>, lastFocused: String?, active: String?): String? =
+    lastFocused?.takeIf { it in ids } ?: active?.takeIf { it in ids } ?: ids.firstOrNull()
+
 @Composable
-internal fun NavigationRail(
+private fun TvTopDestinations(
+    modifier: Modifier,
     page: Destination,
-    focused: Destination?,
     entry: FocusRequester,
-    modifier: Modifier = Modifier,
-    onFocus: (Destination?) -> Unit,
-    destinations: List<Destination> = Destination.entries,
-    onRight: (() -> Unit)?,
-    expanded: Boolean = false,
-    sidebar: (@Composable () -> Unit)? = null,
-    plugins: List<no.aura.box.AuraPluginPage> = emptyList(),
-    activePlugin: String? = null,
-    menuOrder: no.aura.box.MenuOrder? = null,
-    onPlugin: (no.aura.box.AuraPluginPage) -> Unit = {},
+    categoryFocus: FocusRequester,
+    focused: String?,
+    lastFocused: String?,
+    onFocus: (String?) -> Unit,
+    destinations: List<Destination>,
+    plugins: List<no.aura.box.AuraPluginPage>,
+    activePlugin: String?,
+    menuOrder: no.aura.box.MenuOrder,
+    onPlugin: (no.aura.box.AuraPluginPage) -> Unit,
     onNavigate: (Destination) -> Unit,
 ) {
-    val menuDestinations = destinations.filterNot {
-        it == Destination.Movies || it == Destination.Shows || it == Destination.Live || it == Destination.Profile || it == Destination.Settings
+    val entries = menuOrder.arrange(tvMenuEntries(destinations, plugins))
+    val ids = entries.map { it.id }
+    val active = activePlugin?.let { "plugin:$it" } ?: page.name
+    val restore = restoreTvNavId(ids, lastFocused, active)
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var focusedDestinationWasRemoved by remember { mutableStateOf(false) }
+    LaunchedEffect(ids) {
+        if (focusedDestinationWasRemoved || (focused != null && focused !in ids)) {
+            focusedDestinationWasRemoved = false
+            if (restore != null) entry.requestFocus()
+        }
     }
-    if (expanded) {
-        // Two parts: the menu takes at most half the screen height and scrolls on its own, so the shelf below
-        // (Continue watching, or AuraAmp's sidebar) always stays in view however many pages and plugins there are.
-        BoxWithConstraints(modifier.width(174.dp).fillMaxHeight()) {
-        val menuMax = maxHeight * 0.5f
-        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 12.dp)) {
-            Row(Modifier.padding(start = 9.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(painterResource(R.drawable.aurabox_film_mark), null, Modifier.size(24.dp), tint = Color.Unspecified)
-                Text("AuraBox", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            }
-            Column(Modifier.heightIn(max = menuMax).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            @Composable
-            fun pageRow(destination: Destination) {
-                val selected = activePlugin == null && page == destination
-                val interaction = remember { MutableInteractionSource() }
-                val hovered by interaction.collectIsHoveredAsState()
-                val lit = focused == destination || hovered
-                val target = if (activePlugin == null && destination == menuEntryFor(page, menuDestinations)) Modifier.focusRequester(entry) else Modifier
-                Row(Modifier.then(target).fillMaxWidth().height(31.dp)
-                    .onFocusChanged {
-                        if (it.isFocused) onFocus(destination)
-                        else if (focused == destination) onFocus(null)
+    Box(modifier) {
+        Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            entries.forEach { item ->
+                key(item.id) {
+                    val destination = destinations.firstOrNull { it.name == item.id }
+                    val plugin = plugins.firstOrNull { "plugin:${it.key}" == item.id }
+                    val selected = item.id == active
+                    val bringIntoView = remember { BringIntoViewRequester() }
+                    val isFocused = focused == item.id
+                    val removalHadFocus by rememberUpdatedState(isFocused)
+                    DisposableEffect(Unit) {
+                        onDispose { if (removalHadFocus) focusedDestinationWasRemoved = true }
                     }
-                    .onPreviewKeyEvent {
-                        if (it.key == Key.DirectionRight && it.type == KeyEventType.KeyDown && onRight != null) {
-                            onRight()
-                            true
-                        } else false
+                    val shape = RoundedCornerShape(10.dp)
+                    Column(
+                        Modifier.then(if (item.id == restore) Modifier.focusRequester(entry).focusRequester(categoryFocus) else Modifier)
+                            .bringIntoViewRequester(bringIntoView)
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocus(item.id)
+                                    scope.launch { bringIntoView.bringIntoView() }
+                                } else if (isFocused) onFocus(null)
+                            }
+                            .clip(shape)
+                            .border(1.dp, if (isFocused) Orange else Color.Transparent, shape)
+                            .clickable {
+                                if (destination != null) onNavigate(destination)
+                                else if (plugin != null) onPlugin(plugin)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val ink = if (selected) Orange else if (isFocused) Color.White else Color(0xFF959CA3)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(item.icon, null, Modifier.size(16.dp), tint = ink)
+                            val child = LocalProfiles.current?.takeIf { it.isChild }
+                            Text(if (destination == Destination.Home && child != null) t(child.options(child.active).age.label)
+                                else item.label, color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        }
+                        Spacer(Modifier.padding(top = 3.dp).size(14.dp, 2.dp)
+                            .background(if (selected) Orange else Color.Transparent, CircleShape))
                     }
-                    .hoverable(interaction).clickable(interactionSource = interaction, indication = null) { onNavigate(destination) }.padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    val ink = if (selected || lit) Orange else Color(0xFF959CA3)
-                    Icon(destination.icon, null, Modifier.size(16.dp), tint = ink)
-                    Text(if (destination == Destination.Home && LocalProfiles.current?.isChild == true) t(LocalProfiles.current?.let { it.options(it.active).age.label } ?: "Kids") else destination.label, color = ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            @Composable
-            fun pluginRow(plugin: no.aura.box.AuraPluginPage) {
-                var hasFocus by remember(plugin.key) { mutableStateOf(false) }
-                val target = if (activePlugin == plugin.key) Modifier.focusRequester(entry) else Modifier
-                Row(Modifier.then(target).fillMaxWidth().height(31.dp).onFocusChanged { hasFocus = it.isFocused }
-                    .onPreviewKeyEvent {
-                        if (it.key == Key.DirectionRight && it.type == KeyEventType.KeyDown && onRight != null) {
-                            onRight()
-                            true
-                        } else false
-                    }.clickable { onPlugin(plugin) }.padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    val ink = if (hasFocus || activePlugin == plugin.key) Orange else Color(0xFF959CA3)
-                    Icon(plugin.icon, null, Modifier.size(16.dp), tint = ink)
-                    Text(t(plugin.title), color = ink, fontSize = 12.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            val entries = tvMenuEntries(destinations, plugins)
-            (menuOrder?.arrange(entries) ?: entries).forEach { entry ->
-                key(entry.id) {
-                    menuDestinations.firstOrNull { it.name == entry.id }?.let { pageRow(it) }
-                    plugins.firstOrNull { "plugin:${it.key}" == entry.id }?.let { pluginRow(it) }
-                }
-            }
-            }
-            if (sidebar != null) {
-                Spacer(Modifier.height(12.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { sidebar() }
-            }
         }
-        }
-        return
-    }
-    BoxWithConstraints(modifier.fillMaxHeight().width(54.dp).padding(vertical = 15.dp)) {
-        Icon(painterResource(R.drawable.aurabox_film_mark), "AuraBox",
-            Modifier.align(Alignment.TopCenter).size(26.dp), tint = Color.Unspecified)
-        val itemHeight = 33.dp
-        fun position(destination: Destination): androidx.compose.ui.unit.Dp = when (destination) {
-            Destination.Settings -> maxHeight - itemHeight
-            Destination.Profile -> maxHeight - itemHeight * 2
-            else -> 31.dp + itemHeight * menuDestinations.indexOf(destination)
-        }
-        val interactions = remember { menuDestinations.associateWith { MutableInteractionSource() } }
-        var hovered: Destination? = null
-        for (destination in menuDestinations) {
-            if (interactions.getValue(destination).collectIsHoveredAsState().value) hovered = destination
-        }
-        val highlighted = hovered ?: focused ?: menuEntryFor(page, menuDestinations)
-        val indicator = animateDpAsState(position(highlighted) + 8.dp, tween(190), label = "Navigation indicator")
-        // Read in the layout phase, so the slide does not recompose the menu every frame.
-        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, indicator.value.roundToPx()) }
-            .width(2.dp).height(17.dp).background(Orange, CircleShape))
-        menuDestinations.forEach { destination ->
-            val target = if (destination == menuEntryFor(page, menuDestinations)) Modifier.focusRequester(entry) else Modifier
-            Box(Modifier.offset(y = position(destination)).fillMaxWidth().height(itemHeight).then(target)
-                .onFocusChanged {
-                    if (it.isFocused) onFocus(destination)
-                    else if (focused == destination) onFocus(null)
-                }
-                .onPreviewKeyEvent {
-                    if (it.key == Key.DirectionRight && it.type == KeyEventType.KeyDown && onRight != null) {
-                        onRight()
-                        true
-                    } else false
-                }
-                .clickable(interactionSource = interactions.getValue(destination), indication = null) { onNavigate(destination) }, contentAlignment = Alignment.Center) {
-                Icon(destination.icon, destination.label, Modifier.size(17.dp),
-                    tint = if (highlighted == destination) Orange else Color(0xFFDCE3E7))
-            }
-        }
+        val edge = HeaderBackground.copy(alpha = .85f)
+        if (scroll.canScrollBackward) Box(Modifier.align(Alignment.CenterStart).width(10.dp).height(38.dp)
+            .background(Brush.horizontalGradient(listOf(edge, Color.Transparent))))
+        if (scroll.canScrollForward) Box(Modifier.align(Alignment.CenterEnd).width(10.dp).height(38.dp)
+            .background(Brush.horizontalGradient(listOf(Color.Transparent, edge))))
     }
 }
 
