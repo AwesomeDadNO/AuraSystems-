@@ -83,8 +83,6 @@ class MainActivity : ComponentActivity() {
         com.aura.amp.player.AuraEqualizerManager.init(applicationContext)
         SpotifyAuthManager.init(applicationContext)
         com.aura.amp.ui.theme.AuraPalette.init(applicationContext)
-        com.aura.amp.repository.PhotoBackup.schedule(applicationContext)
-        com.aura.amp.repository.PhotoBackup.runNow(applicationContext)
 
         // Request System Notification permission on Android 13+ (SDK 33)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

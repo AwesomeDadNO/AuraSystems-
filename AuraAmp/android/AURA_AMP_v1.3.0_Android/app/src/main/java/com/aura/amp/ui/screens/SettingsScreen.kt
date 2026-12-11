@@ -376,7 +376,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    com.aura.amp.ui.components.PhotoBackupCard()
+                    com.aura.amp.ui.components.BuyMeACoffeeCard()
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
