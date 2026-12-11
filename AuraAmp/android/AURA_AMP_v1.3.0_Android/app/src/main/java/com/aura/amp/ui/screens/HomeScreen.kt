@@ -140,7 +140,7 @@ fun HomeScreen(
             val rest = categoryTracks.drop(5).take(10)
             if (rest.isNotEmpty()) rest else categoryTracks.take(10)
         } else {
-            if (topSongs.isNotEmpty()) topSongs else fallbackSongsList()
+            topSongs
         }
     }
 
@@ -354,7 +354,7 @@ fun HomeScreen(
             val currentList = if (selectedChartTab == 0) {
                 filteredTopSongs
             } else {
-                if (topAlbums.isNotEmpty()) topAlbums else fallbackAlbumsList()
+                topAlbums
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,23 +372,23 @@ fun HomeScreen(
         }
 
         // News / New Releases Section: "Latest" (10 Items Rail from Deezer API)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = tr("Latest"),
-                style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
-            )
+        if (deezerReleases.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = tr("Latest"),
+                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                )
 
-            val releasesList = if (deezerReleases.isNotEmpty()) deezerReleases else fallbackReleasesList()
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(releasesList) { track ->
-                    FeaturedPosterCard(
-                        track = track,
-                        onClick = {
-                            if (!track.isAlbum) AudioPlayerManager.playTrack(track, context)
-                            onTrackSelect(track)
-                        }
-                    )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(deezerReleases) { track ->
+                        FeaturedPosterCard(
+                            track = track,
+                            onClick = {
+                                if (!track.isAlbum) AudioPlayerManager.playTrack(track, context)
+                                onTrackSelect(track)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -699,34 +699,7 @@ fun FeaturedPosterCard(track: Track, onClick: () -> Unit) {
     }
 }
 
-private fun fallbackHeroList() = listOf(
-    Track("1", "Galaxy", "Alex Metric, Oliver"),
-    Track("2", "Aegis", "Meinery Drop"),
-    Track("3", "Lost in Amsterdam", "Perow Stelar"),
-    Track("4", "Fever", "Sarah Vaughan"),
-    Track("5", "Waqt Lage", "OI Vs Vo")
-)
-
-private fun fallbackSongsList() = listOf(
-    Track("1", "Fever - Radio Edit", "Sarah Vaughan • Adam Freeland"),
-    Track("2", "Lost in Amsterdam", "Perow Stelar • Shine"),
-    Track("3", "Vanished World", "OI Vs Vo • Memory Drop"),
-    Track("4", "Aegis - Original Mix", "Anore Blatten"),
-    Track("5", "Waqt Lage", "OI Vs Vo")
-)
-
-private fun fallbackAlbumsList() = listOf(
-    Track("1", "Shershaah Album", "Jubin Nautiyal"),
-    Track("2", "Galaxy EP", "Alex Metric"),
-    Track("3", "Amsterdam Sessions", "Perow Stelar"),
-    Track("4", "Aegis Project", "Meinery Drop"),
-    Track("5", "Memory Drop", "OI Vs Vo")
-)
-
-private fun fallbackReleasesList() = listOf(
-    Track("1", "Waqt Lage", "OI Vs Vo"),
-    Track("2", "Raataan Lambiyan", "Jubin Nautiyal"),
-    Track("3", "Jack Wick", "Hony john x anuv jav"),
-    Track("4", "Night Drive", "AURA Mix"),
-    Track("5", "Deep Focus", "AURA Ambient")
-)
+private fun fallbackHeroList() = emptyList<Track>()
+private fun fallbackSongsList() = emptyList<Track>()
+private fun fallbackAlbumsList() = emptyList<Track>()
+private fun fallbackReleasesList() = emptyList<Track>()

@@ -201,6 +201,7 @@ fun main() {
                 spotifyImport = spotifyImport,
                 lyricsFetcher = lyricsFetcher,
                 onPickLocalAudioFiles = LocalAudioLoader::pickLocalAudioFiles,
+                onPickLocalAudioFolder = LocalAudioLoader::pickLocalAudioFolder,
                 onPickProfilePhotoBase64 = no.aura.amp.desktop.core.DesktopProfilePhotoPicker::pickProfilePhotoBase64,
                 onOpenExternalUrl = { url ->
                     runCatching {

@@ -181,6 +181,7 @@ fun ServerDeviceScreen(
     onSelectScreensaverWallpaper: (String) -> Unit = {},
     onLaunchScreensaver: () -> Unit = {},
     onOpenLocalFiles: () -> Unit = {},
+    onOpenLocalFolder: () -> Unit = {},
     onTextInputFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1316,7 +1317,10 @@ fun ServerDeviceScreen(
                             fontSize = 12.5.sp,
                         )
                     }
-                    AccentChipButton(label = t("Open Audio Files"), isTvMode = false, onClick = onOpenLocalFiles)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccentChipButton(label = t("Add Files"), isTvMode = false, onClick = onOpenLocalFiles)
+                        AccentChipButton(label = t("Add Folder"), isTvMode = false, onClick = onOpenLocalFolder)
+                    }
                 }
             }
         }

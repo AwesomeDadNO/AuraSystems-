@@ -282,6 +282,7 @@ fun AuraScaffold(
     onSetVolume: (Float) -> Unit = {},
     onToggleMute: () -> Unit = {},
     onOpenLocalFiles: () -> Unit,
+    onOpenLocalFolder: () -> Unit = {},
     onOpenAbout: (highlightQualityInfo: Boolean) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onPlayMusicVideo: (MusicVideoItem) -> Unit = {},
@@ -767,6 +768,7 @@ fun AuraScaffold(
                                 onSelectScreensaverWallpaper = onSelectScreensaverWallpaper,
                                 onLaunchScreensaver = onToggleScreensaver,
                                 onOpenLocalFiles = onOpenLocalFiles,
+                                onOpenLocalFolder = onOpenLocalFolder,
                                 onTextInputFocusChanged = { isTextInputFocused = it },
                             )
 

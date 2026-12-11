@@ -9,6 +9,19 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ## [Unreleased]
 
+### Added
+
+- **Phase 7 Physical Acceptance Fixes & Product Refinement (`AuraAmp Desktop`, `androidTv`, `android`):**
+  - **DoD Policy**: Formally persisted the Definition of Done Mandatory Product Acceptance Policy into `AGENTS.md`.
+  - **Version Bumps**: Mobile `1.3.8-alpha` (`versionCode 10326`), Desktop `1.0.10`, Android TV `1.0.3` (`versionCode 4`).
+  - **Desktop Local Music Import**: Added `Add Files` and `Add Folder` via `LocalAudioLoader.pickLocalAudioFolder` with directory scanning to `ServerDeviceScreen.kt` and `AuraAmpApp.kt`.
+  - **Browse Music Sections**: Added all four editorial discovery sections ("Play how you feel" with circular mood art, "Albums of the week", "This week's freshest", "Today's hits") in `BrowseScreen.kt` across Desktop and Android TV.
+  - **Real Discovery Content**: Removed hardcoded fallback song/album/release lists from Mobile `HomeScreen.kt` and wired real Deezer chart and release APIs.
+  - **Mobile Gestures & Navigation**: Added safe edge drag gestures (`detectHorizontalDragGestures`) in `MainScreen.kt` for swipe right to back without system gesture conflicts.
+  - **Sonos LAN Routing & Volume (AMP-BUG-007/008/FEATURE-029)**: Implemented exclusive Sonos UPnP/SOAP audio routing, volume synchronization (`setSonosVolume`), and seek support (`seekSonos`) on Desktop (`SonosLanBridge.kt`, `DesktopAuraPlayGateway.kt`, `AuraAmpApp.kt`).
+  - **Mobile Sonos Crash Protection (AMP-BUG-009)**: Secured stream URL resolution and HTTP server lifecycle in `AndroidSonosBridge.kt` and `AuraConnectRemoteSheet.kt`.
+  - **Followed Artists Grid Fix (AMP-BUG-011)**: Fixed duplicate key collisions in `FollowedArtistsScreen.kt` `LazyVerticalGrid`.
+
 ### Changed
 
 - **P6 Full Verification & Overnight Delivery Packaging (`AuraAmp`, `AuraServer`):**

@@ -46,7 +46,7 @@ import no.aura.amp.desktop.theme.AuraColors
 import no.aura.amp.desktop.ui.components.AuraAmpLogoBadge
 import no.aura.amp.desktop.ui.components.auraTvFocusable
 
-const val AURA_APP_VERSION = "1.0.0"
+const val AURA_APP_VERSION = "1.0.10"
 const val AURA_BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/aurasystems"
 
 /**

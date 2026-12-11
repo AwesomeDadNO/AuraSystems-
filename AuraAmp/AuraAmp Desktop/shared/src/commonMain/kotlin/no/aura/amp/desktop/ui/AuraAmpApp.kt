@@ -127,6 +127,7 @@ fun AuraAmpApp(
     initialReleaseAlerts: List<ArtistReleaseAlert> = emptyList(),
     initialBrowseNewReleases: List<AlbumItem> = emptyList(),
     onPickLocalAudioFiles: (suspend () -> List<TrackItem>)? = null,
+    onPickLocalAudioFolder: (suspend () -> List<TrackItem>)? = null,
     onPickProfilePhotoBase64: (suspend () -> String?)? = null,
     onOpenExternalUrl: (String) -> Unit = {},
     onPlayMusicVideo: ((MusicVideoItem) -> Unit)? = null,
@@ -1618,6 +1619,23 @@ fun AuraAmpApp(
         }
     }
 
+    fun openLocalFolder() {
+        val picker = onPickLocalAudioFolder ?: return
+        scope.launch {
+            val loaded = picker()
+            if (loaded.isEmpty()) return@launch
+            val combined = (loaded + state.localTracks).distinctBy { it.id }
+            state = state.copy(
+                localTracks = combined,
+                playlistTitle = t("AuraLibrary (Local Folder)"),
+                playlistTracks = combined,
+                activeContextId = "playlist_gold",
+                activeRail = RailSection.PLAYLISTS,
+            )
+            playTrackInContext(loaded.first(), queueOverride = combined)
+        }
+    }
+
     fun toggleLikeById(trackId: String) {
         var toggledTrack: TrackItem? = null
         fun toggleList(list: List<TrackItem>): List<TrackItem> = list.map { tr ->
@@ -2360,10 +2378,24 @@ fun AuraAmpApp(
             },
             onSeek = { frac ->
                 val targetMs = (effectiveDurMs * frac.coerceIn(0f, 1f)).toLong()
-                if (isRemoteCasting) auraPlay.seekTo(targetMs) else engine.seekTo(targetMs)
+                if (isRemoteCasting) {
+                    auraPlay.seekTo(targetMs)
+                } else {
+                    engine.seekTo(targetMs)
+                    if (isSonosActive && selectedSonosId != null) {
+                        auraPlay.seekSonos(selectedSonosId!!, targetMs)
+                    }
+                }
             },
             onSeekToMs = { targetMs ->
-                if (isRemoteCasting) auraPlay.seekTo(targetMs) else engine.seekTo(targetMs)
+                if (isRemoteCasting) {
+                    auraPlay.seekTo(targetMs)
+                } else {
+                    engine.seekTo(targetMs)
+                    if (isSonosActive && selectedSonosId != null) {
+                        auraPlay.seekSonos(selectedSonosId!!, targetMs)
+                    }
+                }
             },
             onToggleSessionJoin = {
                 if (isRemoteCasting) {
@@ -2481,9 +2513,17 @@ fun AuraAmpApp(
             onCloseAuraPlayPairing = { auraPlay.closePairingWindow() },
             volume = engineVolume,
             isMuted = engineMuted,
-            onSetVolume = { v -> engine.setVolume(v) },
-            onToggleMute = { engine.toggleMute() },
+            onSetVolume = { v ->
+                engine.setVolume(v)
+                if (isSonosActive && selectedSonosId != null) {
+                    auraPlay.setSonosVolume(selectedSonosId!!, (v * 100f).toInt().coerceIn(0, 100))
+                }
+            },
+            onToggleMute = {
+                engine.toggleMute()
+            },
             onOpenLocalFiles = ::openLocalFiles,
+            onOpenLocalFolder = ::openLocalFolder,
             onOpenAbout = { highlightQuality ->
                 state = state.copy(
                     activeRail = RailSection.ABOUT,

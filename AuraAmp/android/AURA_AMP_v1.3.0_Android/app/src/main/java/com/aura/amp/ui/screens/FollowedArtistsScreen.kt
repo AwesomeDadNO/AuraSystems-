@@ -155,7 +155,8 @@ fun FollowedArtistsScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                items(filtered, key = { FollowManager.syncId(it) }) { artist ->
+                items(filtered.size, key = { idx -> FollowManager.syncId(filtered[idx]) + "_$idx" }) { idx ->
+                    val artist = filtered[idx]
                     FollowedArtistGridCell(
                         artist = artist,
                         onOpen = { ArtistNavigator.open(artist.name, artist.cover, artist.id) },

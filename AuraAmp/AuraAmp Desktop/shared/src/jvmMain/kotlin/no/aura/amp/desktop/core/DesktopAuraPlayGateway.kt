@@ -626,6 +626,13 @@ class DesktopAuraPlayGateway(
         scope.launch { SonosLanBridge.setSpeakerVolume(speaker, volume) }
     }
 
+    override fun seekSonos(speakerId: String, positionMs: Long) {
+        val coord = speakerId.removePrefix("sonos:")
+        val speaker = SonosLanBridge.speakers.value.firstOrNull { it.coordinator == coord || it.coordinator == speakerId }
+            ?: return
+        scope.launch { SonosLanBridge.seekSpeaker(speaker, positionMs) }
+    }
+
     override fun handoffQueue(tracks: List<TrackItem>, startIndex: Int, positionMs: Long) {
         val target = _connectedDevice.value?.deviceId ?: return
         if (tracks.isEmpty()) return

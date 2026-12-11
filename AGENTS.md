@@ -1,3 +1,38 @@
+# Definition of Done — Mandatory Product Acceptance Policy
+
+A feature is not complete merely because its source code exists or the application builds successfully.
+
+Completion requires:
+
+1. Production implementation.
+2. Integration into the actual application.
+3. A reachable user-facing entry point where applicable.
+4. Real functionality and real provider data.
+5. Relevant regression tests.
+6. Runtime verification.
+7. A uniquely versioned delivery artifact.
+8. Explicit documentation of remaining limitations.
+
+For visual features, provide actual runtime screenshots.
+
+For interactive features, verify the complete user interaction.
+
+For external integrations, verify authorized provider access.
+
+For synchronization, verify actual state convergence and idempotency.
+
+Never silently omit requested features.
+
+Never report an entire phase as complete when only a subset has been implemented.
+
+Never substitute demo data for requested production functionality.
+
+Never reuse a release version or build identifier for different delivered binaries.
+
+Physical acceptance by the product owner is separate from automated verification.
+
+The product, not the completion report, is the deliverable.
+
 # Release artifacts
 
 Save completed Aura app installers and release packages in `AuraReleases/<AppName>/` at the repository root. Include platform, channel, and version or build number in each filename. Preserve previous builds and update `AuraReleases/README.md` with the latest verified package and installation status for each platform. Return links to the files in `AuraReleases` when handing off a build.

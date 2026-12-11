@@ -113,7 +113,64 @@ fun BrowseScreen(
             )
         }
 
-        // Section 1: Genres & Moods tiles (Spotify-style colorful editorial cards)
+        // Section 1: Play how you feel (Circular Mood Artwork)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = t("PLAY HOW YOU FEEL"),
+                color = AuraColors.Accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.3.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                genres.forEach { genre ->
+                    val isSelected = selectedGenre?.id == genre.id
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onSelectGenre(if (isSelected) null else genre) }
+                            .padding(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(Color(genre.accentHex), Color(genre.secondaryHex))
+                                    )
+                                )
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) AuraColors.Accent else Color.White.copy(alpha = 0.2f),
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = genre.name.take(3).uppercase(),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = t(genre.name),
+                            color = if (isSelected) AuraColors.Accent else AuraColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 2: Genres & Moods tiles (Spotify-style colorful editorial cards)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -224,12 +281,12 @@ fun BrowseScreen(
             }
         }
 
-        // Section 2: New Releases shelf
+        // Section 2: Albums of the week (New Releases shelf)
         val releasePool = newReleases.ifEmpty { chartsAlbums }
         if (releasePool.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = t("NEW RELEASES"),
+                    text = t("ALBUMS OF THE WEEK"),
                     color = AuraColors.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -276,22 +333,44 @@ fun BrowseScreen(
             }
         }
 
-        // Section 3: Popular & Trending Now
+        // Section 3: This week's freshest (Trending Tracks)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = t("POPULAR & TRENDING NOW"),
+                text = t("THIS WEEK'S FRESHEST"),
                 color = AuraColors.TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.3.sp,
             )
-            trendingTracks.take(10).forEachIndexed { idx, track ->
+            trendingTracks.take(8).forEachIndexed { idx, track ->
                 BrowseTrackRow(
                     rank = idx + 1,
                     track = track,
                     isCurrent = track.id == currentTrackId,
                     isPlaying = isPlaying,
                     onPlay = { onPlayTrack(track, trendingTracks) },
+                    onOpenArtist = { onOpenArtist(track.artist) },
+                    onToggleLike = { onToggleLike(track.id) },
+                )
+            }
+        }
+
+        // Section 4: Today's hits
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = t("TODAY'S HITS"),
+                color = AuraColors.Accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.3.sp,
+            )
+            (if (genreTracks.isNotEmpty()) genreTracks else trendingTracks).take(10).forEachIndexed { idx, track ->
+                BrowseTrackRow(
+                    rank = idx + 1,
+                    track = track,
+                    isCurrent = track.id == currentTrackId,
+                    isPlaying = isPlaying,
+                    onPlay = { onPlayTrack(track, if (genreTracks.isNotEmpty()) genreTracks else trendingTracks) },
                     onOpenArtist = { onOpenArtist(track.artist) },
                     onToggleLike = { onToggleLike(track.id) },
                 )

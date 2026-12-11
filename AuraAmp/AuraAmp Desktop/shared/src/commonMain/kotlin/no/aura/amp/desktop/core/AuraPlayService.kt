@@ -121,6 +121,7 @@ interface AuraPlayGateway {
     fun resumeSonos(speakerId: String) = Unit
     fun stopSonos(speakerId: String) = Unit
     fun setSonosVolume(speakerId: String, volume: Int) = Unit
+    fun seekSonos(speakerId: String, positionMs: Long) = Unit
     fun handoffQueue(tracks: List<TrackItem>, startIndex: Int = 0, positionMs: Long = 0L)
     fun sendPlaylists(playlists: List<UserPlaylist>, likedTracks: List<TrackItem>)
     fun sendDeezerArl(arl: String)
