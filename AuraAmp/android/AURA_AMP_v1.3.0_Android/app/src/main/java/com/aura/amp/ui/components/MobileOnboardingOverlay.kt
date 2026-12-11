@@ -46,7 +46,7 @@ fun MobileOnboardingOverlay(
     var step by remember { mutableStateOf(MobileOnboardingStep.CHOOSE) }
     var servers by remember { mutableStateOf<List<AmcServerInfo>>(emptyList()) }
     var localApps by remember { mutableStateOf<List<InstalledAuraApp>>(emptyList()) }
-    var serverUrl by remember { mutableStateOf("http://192.168.10.239:8989") }
+    var serverUrl by remember { mutableStateOf("") }
     var pinCode by remember { mutableStateOf("") }
     var profileName by remember { mutableStateOf(tr("Main Profile")) }
     var busy by remember { mutableStateOf(false) }
@@ -55,7 +55,7 @@ fun MobileOnboardingOverlay(
     val selectedLangCode = I18n.language
 
     LaunchedEffect(Unit) {
-        servers = runCatching { AmcManager.discoverServers(2000) }.getOrDefault(emptyList())
+        servers = runCatching { AmcManager.discoverServers(2500, context) }.getOrDefault(emptyList())
         if (servers.isNotEmpty()) serverUrl = servers.first().baseUrl
         localApps = runCatching { AuraConnectManager.handoffProvider?.discoverLocalApps().orEmpty() }.getOrDefault(emptyList())
     }

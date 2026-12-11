@@ -14,6 +14,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import no.aura.amp.desktop.audio.AudioEngine
 import no.aura.amp.desktop.audio.EqualizerStore
 import no.aura.amp.desktop.audio.InMemoryEqualizerStore
@@ -223,99 +234,73 @@ fun AuraAmpApp(
     val engineMuted by engine.isMuted.collectAsState()
     var lastBundleUpdatedAt by remember { mutableStateOf(0L) }
 
-    fun buildCurrentSnapshot(updatedAt: Long = lastBundleUpdatedAt.coerceAtLeast(1L), arlOverride: String? = null): AuraSnapshot {
-        val prof = userProfileStore.activeProfile.value
-        val activeId = AuraSyncModule.canonicalProfileId(prof.id)
-        val activeArl = (arlOverride ?: catalog.currentArl()).trim().takeIf { it.length >= 32 }
-        val likes = (state.syncedLikedTracks + state.allTracks.filter { it.isLiked }).distinctBy { it.id }
-        val follows = userProfileStore.followedArtists.value
-        val coreProfiles = userProfileStore.profiles.value.map { p ->
-            val pid = AuraSyncModule.canonicalProfileId(p.id)
-            val isAct = pid == activeId
-            AuraProfile(
-                id = pid,
-                name = p.name,
-                role = if (p.isKids) ProfileRole.GUEST else if (pid == "p_admin") ProfileRole.ADMIN else ProfileRole.MEMBER,
-                avatarKey = "avatar_${p.avatarIndex}",
-                customAvatarBase64 = p.customPhotoBase64,
-                updatedAt = updatedAt,
-                credentials = if (isAct && activeArl != null) {
-                    ProfileCredentials(deezerArl = activeArl, updatedAt = updatedAt)
-                } else {
-                    ProfileCredentials()
-                },
-            )
-        }
-        return AuraSnapshot(
-            snapshotId = "amp_$updatedAt",
-            createdAt = updatedAt,
-            sourceApp = if (state.isTvMode) "no.aura.amp.tv" else "no.aura.amp",
-            sourceDeviceId = if (state.isTvMode) "auraamp-tv" else "auraamp-desktop",
-            core = CoreBundle(
-                activeProfileId = activeId,
-                profiles = coreProfiles,
-                globalPreferences = GlobalPreferences(
-                    language = no.aura.amp.desktop.i18n.AuraAmpI18n.language.code,
-                    screensaverIdleSeconds = prof.screensaverIdleMinutes * 60,
-                    updatedAt = updatedAt,
-                ),
-            ),
-        ).withModule(
-            AuraAmpBundle.MODULE_KEY,
-            AuraAmpBundle(
-                preferredAudioQuality = prof.preferredQuality.name,
-                likedTrackIds = likes.take(500).map { it.id },
-                followedArtistIds = follows.take(300).map { it.artistId.ifBlank { "name:${it.name}" } },
-                totalPlaybackMs = prof.totalPlaybackMs,
-                weekPlaybackMs = prof.weekPlaybackMs,
-                weekStartEpochDay = prof.weekStartEpochDay,
-                tracksPlayed = prof.tracksPlayed,
-                updatedAt = updatedAt,
-            ),
+    fun buildCurrentSnapshot(updatedAt: Long = lastBundleUpdatedAt.coerceAtLeast(1L), arlOverride: String? = null): AuraSnapshot =
+        buildDesktopSyncSnapshot(
+            updatedAt = updatedAt,
+            isTvMode = state.isTvMode,
+            activeProfile = userProfileStore.activeProfile.value,
+            profiles = userProfileStore.profiles.value,
+            activeArl = (arlOverride ?: catalog.currentArl()).trim().takeIf { it.length >= 32 },
+            likes = (state.syncedLikedTracks + state.allTracks.filter { it.isLiked }).distinctBy { it.id },
+            follows = userProfileStore.followedArtists.value,
+            playlists = playlistStore.playlists.value,
+            languageCode = no.aura.amp.desktop.i18n.AuraAmpI18n.language.code,
         )
-    }
 
     fun applyIncomingSnapshot(snapshot: AuraSnapshot): Boolean {
+        if (!syncSnapshot.enabled) return false
         if (snapshot.createdAt <= lastBundleUpdatedAt && lastBundleUpdatedAt > 0L) return false
-        lastBundleUpdatedAt = snapshot.createdAt
-        val ampMod = snapshot.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)
-        val activeProf = snapshot.core.profiles.firstOrNull { it.id == snapshot.core.activeProfileId }
-            ?: snapshot.core.profiles.firstOrNull()
-        val quality = ampMod?.preferredAudioQuality?.let { q ->
-            no.aura.amp.desktop.core.PreferredAudioQuality.entries.firstOrNull {
-                it.name.equals(q, ignoreCase = true)
-            }
+        val localProfileId = AuraSyncModule.canonicalProfileId(userProfileStore.activeProfile.value.id)
+        if (snapshot.core.activeProfileId.isNotBlank() &&
+            AuraSyncModule.canonicalProfileId(snapshot.core.activeProfileId) != localProfileId
+        ) {
+            return false
         }
-        val avatarIdx = activeProf?.avatarKey?.filter { it.isDigit() }?.toIntOrNull()
-        val idleMins = (snapshot.core.globalPreferences.screensaverIdleSeconds / 60).takeIf { it > 0 }
-        val remoteLang = snapshot.core.globalPreferences.language.trim()
-        if (remoteLang.isNotBlank()) {
-            val resolved = no.aura.connect.model.AuraLanguage.fromCode(remoteLang)
+        lastBundleUpdatedAt = snapshot.createdAt
+        val parsed = parseIncomingSyncSnapshot(snapshot, localProfileId)
+        parsed.languageCode?.let { code ->
+            val resolved = no.aura.connect.model.AuraLanguage.fromCode(code)
             no.aura.amp.desktop.i18n.AuraAmpI18n.language = resolved
             userProfileStore.setAppLanguage(resolved.code)
         }
         userProfileStore.updateActiveProfile(
-            name = activeProf?.name?.takeIf { it.isNotBlank() },
-            avatarIndex = avatarIdx,
-            customPhotoBase64 = activeProf?.customAvatarBase64,
-            preferredQuality = quality,
-            screensaverIdleMinutes = idleMins,
+            name = parsed.profileName,
+            avatarIndex = parsed.avatarIndex,
+            customPhotoBase64 = parsed.customPhotoBase64,
+            preferredQuality = parsed.preferredQuality,
+            screensaverIdleMinutes = parsed.idleMinutes,
         )
-        if (ampMod != null) {
-            userProfileStore.mergeListeningStats(
-                totalMs = ampMod.totalPlaybackMs,
-                weekMs = ampMod.weekPlaybackMs,
-                weekStartDay = ampMod.weekStartEpochDay,
-                tracksPlayed = ampMod.tracksPlayed,
+        parsed.stats?.let { st ->
+            userProfileStore.mergeListeningStats(st.totalMs, st.weekMs, st.weekStartDay, st.tracksPlayed)
+        }
+        if (parsed.playlists.isNotEmpty()) playlistStore.mergeRemote(parsed.playlists)
+        if (parsed.likedTracks.isNotEmpty()) {
+            val combinedLikes = (state.syncedLikedTracks + parsed.likedTracks).distinctBy { it.id }
+            val likedIds = combinedLikes.map { it.id }.toSet()
+            fun markLiked(list: List<TrackItem>): List<TrackItem> =
+                list.map { if (it.id in likedIds) it.copy(isLiked = true) else it }
+            state = state.copy(
+                syncedLikedTracks = combinedLikes,
+                libraryTracks = markLiked(state.libraryTracks),
+                playlistTracks = markLiked(state.playlistTracks),
+                popularTracks = markLiked(state.popularTracks),
+                trendingTracks = markLiked(state.trendingTracks),
+                chartsTracks = markLiked(state.chartsTracks),
             )
         }
-        val remoteArl = activeProf?.credentials?.deezerArl?.trim().orEmpty()
+        if (parsed.followedArtists.isNotEmpty()) userProfileStore.mergeFollowedArtists(parsed.followedArtists)
+        val remoteArl = parsed.deezerArl
         if (remoteArl.length >= 32 && remoteArl != catalog.currentArl().trim()) {
-            scope.launch {
-                catalog.validateAndSaveArl(remoteArl)
-            }
+            scope.launch { catalog.validateAndSaveArl(remoteArl) }
         }
-        val profLabel = activeProf?.name?.ifBlank { no.aura.amp.desktop.i18n.t("Main Profile") } ?: no.aura.amp.desktop.i18n.t("Main Profile")
+        val totalLikes = (state.syncedLikedTracks + state.allTracks.filter { it.isLiked }).distinctBy { it.id }.size
+        auraCore.recordSyncOutcome(
+            likesCount = totalLikes,
+            playlistsCount = playlistStore.playlists.value.size,
+            followedCount = userProfileStore.followedArtists.value.size,
+            statusMessage = no.aura.amp.desktop.i18n.t("Synced directly with peer device"),
+        )
+        val profLabel = parsed.profileName?.ifBlank { null } ?: no.aura.amp.desktop.i18n.t("Main Profile")
         transientNotice = "AuraConnect updated $profLabel${if (remoteArl.length >= 32) " (+ Deezer ARL)" else ""}"
         return true
     }
@@ -1783,8 +1768,226 @@ fun AuraAmpApp(
         onEditLocalMetadata = { tr -> editingMetadataTrack = tr },
     )
 
+    val serverExtraActions = no.aura.amp.desktop.ui.screens.ServerExtraActions(
+        onReconnectCore = {
+            scope.launch {
+                isBusyCore = true
+                coreFeedback = "Sjekker og kobler til AuraServer på nytt…"
+                auraCore.reconnect().onSuccess { info ->
+                    auraCore.loadLibrary().onSuccess { lib ->
+                        applyAuraCoreLibrary(lib)
+                        syncBundleWithAuraCore()
+                        coreFeedback = "Tilkoblet ${info.serverName} (${lib.tracks.size} låter)."
+                    }.onFailure { err ->
+                        coreFeedback = "Tilkoblet ${info.serverName}, men bibliotek feilet: ${err.message}"
+                    }
+                }.onFailure { err -> coreFeedback = err.message ?: "Kunne ikke koble til AuraServer." }
+                isBusyCore = false
+            }
+        },
+        onToggleAuraSync = { enabled -> auraCore.setSyncEnabled(enabled) },
+        onConnectPairedDevice = { peer -> auraPlay.connectPaired(peer.deviceId) { switchContext("session_remote") } },
+    )
+
+    val scaffoldCallbacks = DesktopScaffoldCallbacks(
+        onConnectSpotify = {
+            scope.launch {
+                isBusySpotify = true
+                spotifyImport.startOAuthLogin().onSuccess { st ->
+                    spotifyImport.fetchPlaylists().onSuccess { list ->
+                        spotifyFeedback = "Tilkoblet som ${st.userName} • ${list.size} spillelister"
+                    }
+                }.onFailure { err -> spotifyFeedback = err.message ?: "Spotify feilet." }
+                isBusySpotify = false
+            }
+        },
+        onDisconnectSpotify = {
+            spotifyImport.disconnect()
+            spotifyFeedback = "Koblet fra Spotify."
+        },
+        onImportSpotifyPlaylist = { idOrUrl, name ->
+            launchSpotifyPlaylistImport(
+                scope = scope,
+                fallbackName = name,
+                playlistIdOrUrl = idOrUrl,
+                spotifyImport = spotifyImport,
+                catalog = catalog,
+                playlistStore = playlistStore,
+                auraCore = auraCore,
+                onBusy = { isBusySpotify = it },
+                onFeedback = { spotifyFeedback = it },
+                onCreated = { id -> state = state.copy(selectedPlaylistId = id) },
+            )
+        },
+        onImportSpotifyLiked = {
+            launchSpotifyLikedImport(
+                scope = scope,
+                spotifyImport = spotifyImport,
+                catalog = catalog,
+                playlistStore = playlistStore,
+                onBusy = { isBusySpotify = it },
+                onFeedback = { spotifyFeedback = it },
+                onCreated = { id -> state = state.copy(selectedPlaylistId = id) },
+            )
+        },
+        onSelectOutput = { deviceId ->
+            handleSelectOutput(
+                deviceId = deviceId,
+                mergedOutputs = mergedOutputs,
+                selectedSonosId = selectedSonosId,
+                isRemoteCasting = isRemoteCasting,
+                effectiveState = effectiveState,
+                effectivePosMs = effectivePosMs,
+                engine = engine,
+                auraPlay = auraPlay,
+                onSetSonosId = { selectedSonosId = it },
+                onUpdateDevices = { state = state.copy(outputDevices = it, showOutputPicker = false) },
+            )
+        },
+        onPairCore = { baseUrl, code ->
+            scope.launch {
+                isBusyCore = true
+                auraCore.claimCode(baseUrl, code).onSuccess { info ->
+                    auraCore.loadLibrary().onSuccess(::applyAuraCoreLibrary)
+                    syncBundleWithAuraCore()
+                    coreFeedback = "Paret med ${info.serverName}."
+                }.onFailure { err -> coreFeedback = err.message ?: "Paring feilet." }
+                isBusyCore = false
+            }
+        },
+        onSyncCore = {
+            scope.launch {
+                if (!syncSnapshot.enabled) {
+                    coreFeedback = "AuraSync er slått av."
+                    return@launch
+                }
+                isBusyCore = true
+                coreFeedback = performManualAuraSync(
+                    auraCore = auraCore,
+                    auraPlay = auraPlay,
+                    auraCoreInfo = auraCoreInfo,
+                    pairedCount = pairedAuraPlay.size,
+                    likesCount = (state.syncedLikedTracks + state.allTracks.filter { it.isLiked }).distinctBy { it.id }.size,
+                    playlistsCount = playlistStore.playlists.value.size,
+                    followedCount = userProfileStore.followedArtists.value.size,
+                    onApplyLibrary = ::applyAuraCoreLibrary,
+                    onSyncBundle = ::syncBundleWithAuraCore,
+                )
+                isBusyCore = false
+            }
+        },
+        onUnpairCore = {
+            scope.launch {
+                auraCore.unpair()
+                coreFeedback = no.aura.amp.desktop.i18n.t("Not paired")
+            }
+        },
+        onCreateSystemBackup = {
+            scope.launch {
+                isBusyCore = true
+                auraCore.createSystemBackup(buildCurrentSnapshot(updatedAt = currentTimeMillis())).onSuccess {
+                    coreFeedback = no.aura.amp.desktop.i18n.t("System backup saved.")
+                }.onFailure { err -> coreFeedback = err.message ?: "Backup failed." }
+                isBusyCore = false
+            }
+        },
+        onRefreshTransferSources = {
+            scope.launch {
+                localHandoffApps = runCatching { auraPlay.discoverLocalHandoffApps() }.getOrDefault(emptyList())
+                auraPlay.scan()
+                discoveredCoreServers = auraCore.discoverServers()
+            }
+        },
+        onTransferFromApp = { packageId ->
+            scope.launch {
+                isBusyCore = true
+                auraPlay.importFromLocalApp(packageId).onSuccess { snap ->
+                    lastBundleUpdatedAt = 0L
+                    applyIncomingSnapshot(snap)
+                    coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
+                }.onFailure { err -> coreFeedback = err.message ?: "Transfer failed." }
+                isBusyCore = false
+            }
+        },
+        onTransferFromDevice = { peer ->
+            scope.launch {
+                isBusyCore = true
+                auraPlay.connectPaired(peer.deviceId) { auraPlay.syncSnapshotsWithAllPeers() }
+                coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
+                isBusyCore = false
+            }
+        },
+        onTransferFromCore = {
+            scope.launch {
+                isBusyCore = true
+                lastBundleUpdatedAt = 0L
+                auraCore.loadLibrary().onSuccess(::applyAuraCoreLibrary)
+                syncBundleWithAuraCore()
+                coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
+                isBusyCore = false
+            }
+        },
+        onSaveDeezerArl = { arl ->
+            scope.launch {
+                isBusyEclipse = true
+                catalog.validateAndSaveArl(arl).onSuccess {
+                    broadcastProfileBundle(arlOverride = arl.trim())
+                    eclipseFeedback = "Deezer ARL tilkoblet og synkronisert!"
+                }.onFailure { err -> eclipseFeedback = err.message ?: "Ugyldig Deezer ARL." }
+                isBusyEclipse = false
+            }
+        },
+        onClearDeezerArl = {
+            scope.launch {
+                catalog.clearArl()
+                eclipseFeedback = "Deezer ARL fjernet."
+            }
+        },
+        onStartPlexPin = {
+            scope.launch {
+                isBusyMediaServer = true
+                mediaServers.startPlexPin().onSuccess { pin -> plexPin = pin; mediaServerFeedback = "Plex PIN: ${pin.code}" }
+                    .onFailure { err -> mediaServerFeedback = err.message ?: "Plex PIN feilet." }
+                isBusyMediaServer = false
+            }
+        },
+        onPollPlexPin = { pinId ->
+            scope.launch {
+                isBusyMediaServer = true
+                mediaServers.pollPlexPin(pinId).onSuccess { st -> plexPin = null; mediaServerFeedback = st.statusMessage }
+                    .onFailure { err -> mediaServerFeedback = err.message ?: "Plex PIN ikke godkjent." }
+                isBusyMediaServer = false
+            }
+        },
+        onConnectJellyfin = { url, user, pass ->
+            scope.launch {
+                isBusyMediaServer = true
+                mediaServers.connectJellyfin(url, user, pass).onSuccess { mediaServerFeedback = it.statusMessage }
+                    .onFailure { err -> mediaServerFeedback = err.message ?: "Jellyfin feilet." }
+                isBusyMediaServer = false
+            }
+        },
+        onConnectEmby = { url, user, pass ->
+            scope.launch {
+                isBusyMediaServer = true
+                mediaServers.connectEmby(url, user, pass).onSuccess { mediaServerFeedback = it.statusMessage }
+                    .onFailure { err -> mediaServerFeedback = err.message ?: "Emby feilet." }
+                isBusyMediaServer = false
+            }
+        },
+        onDisconnectMediaServer = { kind ->
+            scope.launch {
+                mediaServers.disconnect(kind)
+                mediaServerFeedback = "Koblet fra ${kind.label}."
+            }
+        },
+    )
+
     AuraAmpDesktopTheme {
-        CompositionLocalProvider(LocalAuraTrackContextActions provides contextMenuActions) {
+        CompositionLocalProvider(
+            LocalAuraTrackContextActions provides contextMenuActions,
+            no.aura.amp.desktop.ui.screens.LocalServerExtraActions provides serverExtraActions,
+        ) {
         AuraScaffold(
             state = effectiveState,
             searchQuery = searchQuery,
@@ -1904,102 +2107,10 @@ fun AuraAmpApp(
                     }
                 }
             },
-            onConnectSpotify = {
-                scope.launch {
-                    isBusySpotify = true
-                    spotifyFeedback = "Åpner Spotify OAuth i nettleseren (127.0.0.1:47139)…"
-                    spotifyImport.startOAuthLogin().onSuccess { st ->
-                        spotifyFeedback = st.statusMessage
-                        spotifyImport.fetchPlaylists().onSuccess { list ->
-                            spotifyFeedback = "Tilkoblet som ${st.userName} • ${list.size} spillelister klar for import."
-                        }
-                    }.onFailure { err ->
-                        spotifyFeedback = err.message ?: "Spotify-innlogging feilet."
-                    }
-                    isBusySpotify = false
-                }
-            },
-            onDisconnectSpotify = {
-                spotifyImport.disconnect()
-                spotifyFeedback = "Koblet fra Spotify."
-            },
-            onImportSpotifyPlaylist = { playlistIdOrUrl, fallbackName ->
-                scope.launch {
-                    isBusySpotify = true
-                    spotifyFeedback = "Importerer «$fallbackName» fra Spotify…"
-                    spotifyImport.importPlaylist(
-                        playlistIdOrUrl = playlistIdOrUrl,
-                        fallbackName = fallbackName,
-                        catalog = catalog,
-                        onProgress = { done, total ->
-                            spotifyFeedback = "Matcher spor mot Deezer: $done / $total…"
-                        },
-                    ).onSuccess { res ->
-                        if (res.tracks.isEmpty()) {
-                            spotifyFeedback = "Fant ingen spillbare spor i «${res.playlistName}»."
-                        } else {
-                            val created = playlistStore.createPlaylist(
-                                name = res.playlistName,
-                                description = "Importert fra Spotify (${res.matchedCount}/${res.totalInSpotify} spor)",
-                            )
-                            if (created != null) {
-                                res.tracks.forEach { tr -> playlistStore.addTrack(created.id, tr) }
-                                val finalPlaylist = playlistStore.playlists.value.firstOrNull { it.id == created.id } ?: created
-                                state = state.copy(
-                                    selectedPlaylistId = finalPlaylist.id,
-                                    contexts = state.contexts.map { c ->
-                                        if (c.kind == ContextKind.PLAYLIST) {
-                                            c.copy(eyebrow = "SPILLELISTE", title = finalPlaylist.name.uppercase())
-                                        } else {
-                                            c
-                                        }
-                                    },
-                                )
-                                auraCore.syncPlaylist(finalPlaylist, isDelete = false)
-                                res.tracks.forEach { tr -> auraCore.syncPlaylistItem(finalPlaylist.id, tr, isDelete = false) }
-                            }
-                            spotifyFeedback = "Importerte «${res.playlistName}» (${res.matchedCount} av ${res.totalInSpotify} spor matchet)!"
-                            transientNotice = "Spotify-spilleliste «${res.playlistName}» importert (${res.matchedCount} spor)"
-                        }
-                    }.onFailure { err ->
-                        spotifyFeedback = err.message ?: "Spotify-import feilet."
-                    }
-                    isBusySpotify = false
-                }
-            },
-            onImportSpotifyLiked = {
-                scope.launch {
-                    isBusySpotify = true
-                    spotifyFeedback = "Henter dine likte låter fra Spotify…"
-                    spotifyImport.importLikedSongs(
-                        catalog = catalog,
-                        onProgress = { done, total ->
-                            spotifyFeedback = "Matcher likte låter mot Deezer: $done / $total…"
-                        },
-                    ).onSuccess { res ->
-                        if (res.tracks.isEmpty()) {
-                            spotifyFeedback = "Fant ingen spillbare likte låter fra Spotify."
-                        } else {
-                            val created = playlistStore.createPlaylist(
-                                name = res.playlistName,
-                                description = "Importert fra Spotify Likte låter (${res.matchedCount}/${res.totalInSpotify})",
-                            )
-                            if (created != null) {
-                                res.tracks.forEach { tr -> playlistStore.addTrack(created.id, tr) }
-                                val finalPlaylist = playlistStore.playlists.value.firstOrNull { it.id == created.id } ?: created
-                                state = state.copy(selectedPlaylistId = finalPlaylist.id)
-                                auraCore.syncPlaylist(finalPlaylist, isDelete = false)
-                                res.tracks.forEach { tr -> auraCore.syncPlaylistItem(finalPlaylist.id, tr, isDelete = false) }
-                            }
-                            spotifyFeedback = "Importerte ${res.matchedCount} av ${res.totalInSpotify} likte Spotify-låter!"
-                            transientNotice = "Importerte ${res.matchedCount} likte låter fra Spotify"
-                        }
-                    }.onFailure { err ->
-                        spotifyFeedback = err.message ?: "Kunne ikke importere likte låter fra Spotify."
-                    }
-                    isBusySpotify = false
-                }
-            },
+            onConnectSpotify = scaffoldCallbacks.onConnectSpotify,
+            onDisconnectSpotify = scaffoldCallbacks.onDisconnectSpotify,
+            onImportSpotifyPlaylist = scaffoldCallbacks.onImportSpotifyPlaylist,
+            onImportSpotifyLiked = scaffoldCallbacks.onImportSpotifyLiked,
             onToggleQueuePanel = { openHomeRightPane(HomeRightPane.QUEUE) },
             onOpenRemotePlaySession = { switchContext("session_remote") },
             onToggleFollowArtistItem = { artist ->
@@ -2083,9 +2194,7 @@ fun AuraAmpApp(
                     RailSection.BROWSE -> state = state.copy(activeRail = RailSection.BROWSE, showOutputPicker = false, showEqualizerPopover = false)
                     RailSection.NOTIFICATIONS -> {
                         state = state.copy(activeRail = RailSection.NOTIFICATIONS, showOutputPicker = false, showEqualizerPopover = false)
-                        if (releaseAlerts.isEmpty() && followedArtists.isNotEmpty()) {
-                            refreshReleaseAlerts(followedArtists)
-                        }
+                        if (releaseAlerts.isEmpty() && followedArtists.isNotEmpty()) refreshReleaseAlerts(followedArtists)
                     }
                     RailSection.SEARCH -> state = state.copy(activeRail = RailSection.SEARCH, showOutputPicker = false, showEqualizerPopover = false)
                     RailSection.FOLLOWING -> state = state.copy(activeRail = RailSection.FOLLOWING, showOutputPicker = false, showEqualizerPopover = false)
@@ -2103,23 +2212,16 @@ fun AuraAmpApp(
             onClickTopWidget = { card ->
                 when (card.widgetType) {
                     TopWidgetType.UP_NEXT -> openHomeRightPane(HomeRightPane.QUEUE)
-                    TopWidgetType.AUDIO_OUTPUT -> state = state.copy(
-                        showOutputPicker = !state.showOutputPicker,
-                        showQuickPlaylistPicker = false,
-                        showEqualizerPopover = false,
-                    )
+                    TopWidgetType.AUDIO_OUTPUT -> state = state.copy(showOutputPicker = !state.showOutputPicker, showQuickPlaylistPicker = false, showEqualizerPopover = false)
                     TopWidgetType.ACTIVE_SOURCE -> openHomeRightPane(HomeRightPane.FAVORITES)
                     TopWidgetType.CHARTS -> openHomeRightPane(HomeRightPane.CHARTS)
                     TopWidgetType.MINI_PLAYER -> {
                         val cur = effectiveState.currentTrack
-                        if (!isOverlayRailNow &&
-                            effectiveState.activeContext.kind == ContextKind.ARTIST &&
+                        if (!isOverlayRailNow && effectiveState.activeContext.kind == ContextKind.ARTIST &&
                             effectiveState.artistName.equals(cur.artist.substringBefore(",").trim(), ignoreCase = true)
                         ) {
                             if (isRemoteCasting) auraPlay.togglePlay() else engine.togglePlayPause()
-                        } else {
-                            openArtistShowcase(cur.artist)
-                        }
+                        } else openArtistShowcase(cur.artist)
                     }
                     TopWidgetType.REMOTE_PLAY -> switchContext("session_remote")
                     TopWidgetType.LYRICS -> state = state.copy(activeRail = RailSection.LYRICS, showOutputPicker = false)
@@ -2128,16 +2230,12 @@ fun AuraAmpApp(
                         if (pool.isNotEmpty()) {
                             playTrackInContext(pool.first(), queueOverride = pool, sourceLabelOverride = "Tilfeldig miks")
                             openHomeRightPane(HomeRightPane.QUEUE)
-                            transientNotice = "Startet tilfeldig miks (${pool.size} låter)"
                         }
                     }
-                    TopWidgetType.RECENT_SOURCE -> {
-                        val backId = effectiveState.previousContextId.ifBlank { "home_trending" }
-                        switchContext(backId)
-                    }
+                    TopWidgetType.RECENT_SOURCE -> switchContext(effectiveState.previousContextId.ifBlank { "home_trending" })
                     TopWidgetType.SERVER_STATUS -> switchContext("server_auracore")
                     TopWidgetType.HOME_TRENDING -> openHomeRightPane(HomeRightPane.OVERVIEW)
-                    null -> Unit // Already active ephemeral ARTIST / ALBUM card
+                    null -> Unit
                 }
             },
             onDismissEphemeralCard = {
@@ -2152,32 +2250,22 @@ fun AuraAmpApp(
             onHistoryBack = {
                 val prev = state.historyBack.lastOrNull() ?: return@AuraScaffold
                 val prevKind = state.contexts.firstOrNull { it.id == prev }?.kind
-                val mappedRail = when (prevKind) {
-                    ContextKind.PLAYLIST -> RailSection.PLAYLISTS
-                    ContextKind.SERVER -> RailSection.AUDIO
-                    else -> RailSection.LIBRARY
-                }
                 state = state.copy(
                     historyBack = state.historyBack.dropLast(1),
                     historyForward = listOf(state.activeContextId) + state.historyForward,
                     activeContextId = prev,
-                    activeRail = mappedRail,
+                    activeRail = when (prevKind) { ContextKind.PLAYLIST -> RailSection.PLAYLISTS; ContextKind.SERVER -> RailSection.AUDIO; else -> RailSection.LIBRARY },
                     showOutputPicker = false,
                 )
             },
             onHistoryForward = {
                 val next = state.historyForward.firstOrNull() ?: return@AuraScaffold
                 val nextKind = state.contexts.firstOrNull { it.id == next }?.kind
-                val mappedRail = when (nextKind) {
-                    ContextKind.PLAYLIST -> RailSection.PLAYLISTS
-                    ContextKind.SERVER -> RailSection.AUDIO
-                    else -> RailSection.LIBRARY
-                }
                 state = state.copy(
                     historyBack = state.historyBack + state.activeContextId,
                     historyForward = state.historyForward.drop(1),
                     activeContextId = next,
-                    activeRail = mappedRail,
+                    activeRail = when (nextKind) { ContextKind.PLAYLIST -> RailSection.PLAYLISTS; ContextKind.SERVER -> RailSection.AUDIO; else -> RailSection.LIBRARY },
                     showOutputPicker = false,
                 )
             },
@@ -2306,44 +2394,7 @@ fun AuraAmpApp(
                     showEqualizerPopover = false,
                 )
             },
-            onSelectOutput = { deviceId ->
-                val chosen = mergedOutputs.firstOrNull { it.id == deviceId }
-                if (chosen != null && chosen.isRemoteAuraPlay) {
-                    if (selectedSonosId != null) {
-                        auraPlay.stopSonos(selectedSonosId!!)
-                        selectedSonosId = null
-                    }
-                    val queue = activeTrackList(effectiveState)
-                    val idx = queue.indexOfFirst { it.id == effectiveState.currentTrackId }.coerceAtLeast(0)
-                    val posMs = effectivePosMs
-                    engine.pause()
-                    auraPlay.connectPaired(chosen.deviceId) {
-                        auraPlay.handoffQueue(queue, startIndex = idx, positionMs = posMs)
-                    }
-                } else if (chosen != null && chosen.isSonos) {
-                    if (isRemoteCasting) auraPlay.disconnectRemote(pauseRemote = true)
-                    selectedSonosId = chosen.id
-                    engine.setMute(true)
-                    val tr = effectiveState.currentTrack
-                    val curTrack = activeTrackList(effectiveState).firstOrNull { it.id == effectiveState.currentTrackId } ?: tr
-                    val streamToPlay = if (curTrack.streamUrl.startsWith("http") && !curTrack.streamUrl.startsWith("http://127.0.0.1:")) {
-                        curTrack.streamUrl
-                    } else {
-                        "stream.mp3"
-                    }
-                    auraPlay.playTrackOnSonos(chosen.id, curTrack, streamToPlay)
-                    state = state.copy(outputDevices = state.outputDevices.map { it.copy(active = false) })
-                } else {
-                    if (selectedSonosId != null) {
-                        auraPlay.stopSonos(selectedSonosId!!)
-                        selectedSonosId = null
-                        engine.setMute(false)
-                    }
-                    if (isRemoteCasting) auraPlay.disconnectRemote(pauseRemote = true)
-                    state = state.copy(outputDevices = state.outputDevices.map { it.copy(active = it.id == deviceId) })
-                }
-                state = state.copy(showOutputPicker = false)
-            },
+            onSelectOutput = scaffoldCallbacks.onSelectOutput,
             onToggleTvMode = { state = state.copy(isTvMode = !state.isTvMode) },
             onDiscoverCore = {
                 scope.launch {
@@ -2378,187 +2429,30 @@ fun AuraAmpApp(
                     } finally { isBusyCore = false }
                 }
             },
-            onPairCore = { baseUrl, code ->
-                scope.launch {
-                    isBusyCore = true
-                    coreFeedback = "Kobler til AuraCore med TLS-pinning…"
-                    auraCore.claimCode(baseUrl, code).onSuccess { info ->
-                        coreFeedback = "Paret med ${info.serverName}! Synkroniserer profil, ARL & bibliotek…"
-                        auraCore.loadLibrary().onSuccess { lib ->
-                            applyAuraCoreLibrary(lib)
-                            syncBundleWithAuraCore()
-                            coreFeedback = "Synkronisert ${lib.tracks.size} låter og ${lib.albums.size} album."
-                        }.onFailure { err ->
-                            syncBundleWithAuraCore()
-                            coreFeedback = "Tilkoblet, men kunne ikke hente bibliotek: ${err.message}"
-                        }
-                    }.onFailure { err ->
-                        coreFeedback = err.message ?: "Paring med AuraCore feilet."
-                    }
-                    isBusyCore = false
-                }
-            },
-            onSyncCore = {
-                scope.launch {
-                    isBusyCore = true
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Syncing…")
-                    if (auraCoreInfo.connected) {
-                        auraCore.loadLibrary().onSuccess { lib ->
-                            applyAuraCoreLibrary(lib)
-                        }
-                        syncBundleWithAuraCore()
-                    }
-                    auraPlay.syncSnapshotsWithAllPeers()
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Synced with AuraCore and paired devices.")
-                    isBusyCore = false
-                }
-            },
-            onUnpairCore = {
-                scope.launch {
-                    auraCore.unpair()
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Not paired")
-                }
-            },
+            onPairCore = scaffoldCallbacks.onPairCore,
+            onSyncCore = scaffoldCallbacks.onSyncCore,
+            onUnpairCore = scaffoldCallbacks.onUnpairCore,
             isAdmin = activeProfile.id == "main" || activeProfile.id == "p_admin",
-            onCreateSystemBackup = {
-                scope.launch {
-                    isBusyCore = true
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Creating backup…")
-                    val snap = buildCurrentSnapshot(updatedAt = currentTimeMillis())
-                    auraCore.createSystemBackup(snap).onSuccess {
-                        coreFeedback = no.aura.amp.desktop.i18n.t("System backup saved.")
-                    }.onFailure { err ->
-                        coreFeedback = err.message ?: "Backup failed."
-                    }
-                    isBusyCore = false
-                }
-            },
+            onCreateSystemBackup = scaffoldCallbacks.onCreateSystemBackup,
             localHandoffApps = localHandoffApps,
             pairedAuraPlayDevices = pairedAuraPlay,
-            onRefreshTransferSources = {
-                scope.launch {
-                    localHandoffApps = runCatching { auraPlay.discoverLocalHandoffApps() }.getOrDefault(emptyList())
-                    auraPlay.scan()
-                    discoveredCoreServers = auraCore.discoverServers()
-                }
-            },
-            onTransferFromApp = { packageId ->
-                scope.launch {
-                    isBusyCore = true
-                    auraPlay.importFromLocalApp(packageId).onSuccess { snap ->
-                        lastBundleUpdatedAt = 0L
-                        applyIncomingSnapshot(snap)
-                        coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
-                        transientNotice = no.aura.amp.desktop.i18n.t("Transfer complete!")
-                    }.onFailure { err ->
-                        coreFeedback = err.message ?: "Transfer failed."
-                    }
-                    isBusyCore = false
-                }
-            },
-            onTransferFromDevice = { peer ->
-                scope.launch {
-                    isBusyCore = true
-                    auraPlay.connectPaired(peer.deviceId) {
-                        auraPlay.syncSnapshotsWithAllPeers()
-                    }
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
-                    isBusyCore = false
-                }
-            },
-            onTransferFromCore = {
-                scope.launch {
-                    isBusyCore = true
-                    lastBundleUpdatedAt = 0L
-                    auraCore.loadLibrary().onSuccess(::applyAuraCoreLibrary)
-                    syncBundleWithAuraCore()
-                    coreFeedback = no.aura.amp.desktop.i18n.t("Transfer complete!")
-                    isBusyCore = false
-                }
-            },
-            onForgetPairedDevice = { deviceId ->
-                auraPlay.forgetDevice(deviceId)
-            },
+            onRefreshTransferSources = scaffoldCallbacks.onRefreshTransferSources,
+            onTransferFromApp = scaffoldCallbacks.onTransferFromApp,
+            onTransferFromDevice = scaffoldCallbacks.onTransferFromDevice,
+            onTransferFromCore = scaffoldCallbacks.onTransferFromCore,
+            onForgetPairedDevice = { deviceId -> auraPlay.forgetDevice(deviceId) },
             onSelectLanguage = { lang ->
                 no.aura.amp.desktop.i18n.AuraAmpI18n.language = lang
                 userProfileStore.setAppLanguage(lang.code)
                 broadcastProfileBundle()
             },
-            onSaveDeezerArl = { arl ->
-                scope.launch {
-                    isBusyEclipse = true
-                    eclipseFeedback = "Validerer Deezer ARL mot Eclipse…"
-                    catalog.validateAndSaveArl(arl).onSuccess {
-                        // Automatically sync updated profile + ARL atomically: AuraCore first, then all paired peers!
-                        broadcastProfileBundle(arlOverride = arl.trim())
-                        eclipseFeedback = "Deezer ARL tilkoblet og synkronisert via AuraSync (AuraCore + enheter)!"
-                    }.onFailure { err ->
-                        eclipseFeedback = err.message ?: "Ugyldig Deezer ARL."
-                    }
-                    isBusyEclipse = false
-                }
-            },
-            onClearDeezerArl = {
-                scope.launch {
-                    catalog.clearArl()
-                    eclipseFeedback = "Deezer ARL fjernet."
-                }
-            },
-            onStartPlexPin = {
-                scope.launch {
-                    isBusyMediaServer = true
-                    mediaServerFeedback = "Ber om Plex PIN…"
-                    mediaServers.startPlexPin().onSuccess { pin ->
-                        plexPin = pin
-                        mediaServerFeedback = "Åpne plex.tv/link og tast inn ${pin.code}, trykk deretter «Fullfør innlogging»."
-                    }.onFailure { err ->
-                        mediaServerFeedback = err.message ?: "Kunne ikke hente Plex PIN."
-                    }
-                    isBusyMediaServer = false
-                }
-            },
-            onPollPlexPin = { pinId ->
-                scope.launch {
-                    isBusyMediaServer = true
-                    mediaServers.pollPlexPin(pinId).onSuccess { st ->
-                        plexPin = null
-                        mediaServerFeedback = st.statusMessage
-                    }.onFailure { err ->
-                        mediaServerFeedback = err.message ?: "Plex PIN ikke godkjent ennå."
-                    }
-                    isBusyMediaServer = false
-                }
-            },
-            onConnectJellyfin = { url, user, pass ->
-                scope.launch {
-                    isBusyMediaServer = true
-                    mediaServerFeedback = "Kobler til Jellyfin…"
-                    mediaServers.connectJellyfin(url, user, pass).onSuccess { st ->
-                        mediaServerFeedback = st.statusMessage
-                    }.onFailure { err ->
-                        mediaServerFeedback = err.message ?: "Jellyfin-innlogging feilet."
-                    }
-                    isBusyMediaServer = false
-                }
-            },
-            onConnectEmby = { url, user, pass ->
-                scope.launch {
-                    isBusyMediaServer = true
-                    mediaServerFeedback = "Kobler til Emby…"
-                    mediaServers.connectEmby(url, user, pass).onSuccess { st ->
-                        mediaServerFeedback = st.statusMessage
-                    }.onFailure { err ->
-                        mediaServerFeedback = err.message ?: "Emby-innlogging feilet."
-                    }
-                    isBusyMediaServer = false
-                }
-            },
-            onDisconnectMediaServer = { kind ->
-                scope.launch {
-                    mediaServers.disconnect(kind)
-                    mediaServerFeedback = "Koblet fra ${kind.label}."
-                }
-            },
+            onSaveDeezerArl = scaffoldCallbacks.onSaveDeezerArl,
+            onClearDeezerArl = scaffoldCallbacks.onClearDeezerArl,
+            onStartPlexPin = scaffoldCallbacks.onStartPlexPin,
+            onPollPlexPin = scaffoldCallbacks.onPollPlexPin,
+            onConnectJellyfin = scaffoldCallbacks.onConnectJellyfin,
+            onConnectEmby = scaffoldCallbacks.onConnectEmby,
+            onDisconnectMediaServer = scaffoldCallbacks.onDisconnectMediaServer,
             onScanAuraPlay = { auraPlay.scan() },
             onPairAuraPlay = { dev, code ->
                 val queue = activeTrackList(effectiveState)
@@ -2617,17 +2511,14 @@ fun AuraAmpApp(
         )
 
         if (!onboardingCompleted && !auraCoreInfo.connected) {
-            no.aura.amp.desktop.ui.components.AuraAmpOnboardingOverlay(
+            AuraOnboardingHost(
                 isTvMode = state.isTvMode,
                 discoveredCoreServers = discoveredCoreServers,
                 localHandoffApps = localHandoffApps,
                 nearbyDevices = discoveredAuraPlay + pairedAuraPlay,
                 isBusy = isBusyCore,
                 feedback = coreFeedback,
-                onSelectLanguage = { lang ->
-                    no.aura.amp.desktop.i18n.AuraAmpI18n.language = lang
-                    userProfileStore.setAppLanguage(lang.code)
-                },
+                userProfileStore = userProfileStore,
                 onScanSources = {
                     scope.launch {
                         localHandoffApps = runCatching { auraPlay.discoverLocalHandoffApps() }.getOrDefault(emptyList())
@@ -2642,9 +2533,7 @@ fun AuraAmpApp(
                             auraCore.loadLibrary().onSuccess(::applyAuraCoreLibrary)
                             syncBundleWithAuraCore()
                             userProfileStore.setOnboardingCompleted(true)
-                        }.onFailure { err ->
-                            coreFeedback = err.message ?: "Pairing failed."
-                        }
+                        }.onFailure { err -> coreFeedback = err.message ?: "Pairing failed." }
                         isBusyCore = false
                     }
                 },
@@ -2655,9 +2544,7 @@ fun AuraAmpApp(
                             lastBundleUpdatedAt = 0L
                             applyIncomingSnapshot(snap)
                             userProfileStore.setOnboardingCompleted(true)
-                        }.onFailure { err ->
-                            coreFeedback = err.message ?: "Transfer failed."
-                        }
+                        }.onFailure { err -> coreFeedback = err.message ?: "Transfer failed." }
                         isBusyCore = false
                     }
                 },
@@ -2666,10 +2553,6 @@ fun AuraAmpApp(
                         auraPlay.syncSnapshotsWithAllPeers()
                         userProfileStore.setOnboardingCompleted(true)
                     }
-                },
-                onStartFresh = { name ->
-                    userProfileStore.updateActiveProfile(name = name)
-                    userProfileStore.setOnboardingCompleted(true)
                 },
             )
         }
@@ -2682,5 +2565,411 @@ fun AuraAmpApp(
             )
         }
         }
+    }
+}
+
+@Composable
+private fun AuraOnboardingHost(
+    isTvMode: Boolean,
+    discoveredCoreServers: List<DiscoveredCoreServer>,
+    localHandoffApps: List<no.aura.connect.handoff.InstalledAuraApp>,
+    nearbyDevices: List<no.aura.amp.desktop.core.AuraPlayDevice>,
+    isBusy: Boolean,
+    feedback: String?,
+    userProfileStore: UserProfileStore,
+    onScanSources: () -> Unit,
+    onPairAuraCore: (String, String) -> Unit,
+    onTransferFromApp: (String) -> Unit,
+    onTransferFromDevice: (no.aura.amp.desktop.core.AuraPlayDevice, String) -> Unit,
+) {
+    no.aura.amp.desktop.ui.components.AuraAmpOnboardingOverlay(
+        isTvMode = isTvMode,
+        discoveredCoreServers = discoveredCoreServers,
+        localHandoffApps = localHandoffApps,
+        nearbyDevices = nearbyDevices,
+        isBusy = isBusy,
+        feedback = feedback,
+        onSelectLanguage = { lang ->
+            no.aura.amp.desktop.i18n.AuraAmpI18n.language = lang
+            userProfileStore.setAppLanguage(lang.code)
+        },
+        onScanSources = onScanSources,
+        onPairAuraCore = onPairAuraCore,
+        onTransferFromApp = onTransferFromApp,
+        onTransferFromDevice = onTransferFromDevice,
+        onStartFresh = { name ->
+            userProfileStore.updateActiveProfile(name = name)
+            userProfileStore.setOnboardingCompleted(true)
+        },
+    )
+}
+
+private class DesktopScaffoldCallbacks(
+    val onConnectSpotify: () -> Unit,
+    val onDisconnectSpotify: () -> Unit,
+    val onImportSpotifyPlaylist: (String, String) -> Unit,
+    val onImportSpotifyLiked: () -> Unit,
+    val onSelectOutput: (String) -> Unit,
+    val onPairCore: (String, String) -> Unit,
+    val onSyncCore: () -> Unit,
+    val onUnpairCore: () -> Unit,
+    val onCreateSystemBackup: () -> Unit,
+    val onRefreshTransferSources: () -> Unit,
+    val onTransferFromApp: (String) -> Unit,
+    val onTransferFromDevice: (no.aura.amp.desktop.core.AuraPlayDevice) -> Unit,
+    val onTransferFromCore: () -> Unit,
+    val onSaveDeezerArl: (String) -> Unit,
+    val onClearDeezerArl: () -> Unit,
+    val onStartPlexPin: () -> Unit,
+    val onPollPlexPin: (Long) -> Unit,
+    val onConnectJellyfin: (String, String, String) -> Unit,
+    val onConnectEmby: (String, String, String) -> Unit,
+    val onDisconnectMediaServer: (MediaServerKind) -> Unit,
+)
+
+private data class ParsedSyncStats(
+    val totalMs: Long,
+    val weekMs: Long,
+    val weekStartDay: Long,
+    val tracksPlayed: Int,
+)
+
+private data class ParsedSyncSnapshot(
+    val profileName: String?,
+    val avatarIndex: Int?,
+    val customPhotoBase64: String?,
+    val preferredQuality: no.aura.amp.desktop.core.PreferredAudioQuality?,
+    val idleMinutes: Int?,
+    val languageCode: String?,
+    val stats: ParsedSyncStats?,
+    val likedTracks: List<TrackItem>,
+    val playlists: List<UserPlaylist>,
+    val followedArtists: List<FollowedArtist>,
+    val deezerArl: String,
+)
+
+private fun trackToSyncJson(t: TrackItem): JsonObject = buildJsonObject {
+    put("id", JsonPrimitive(t.id))
+    put("title", JsonPrimitive(t.title))
+    put("artist", JsonPrimitive(t.artist))
+    put("album", JsonPrimitive(t.album))
+    put("coverUrl", JsonPrimitive(t.coverUrl))
+    put("durationMs", JsonPrimitive(t.durationSec * 1000L))
+    put("origin", JsonPrimitive(t.origin))
+}
+
+private fun trackFromSyncJson(obj: JsonObject, num: Int, liked: Boolean = false): TrackItem? {
+    val tid = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (tid.isBlank()) return null
+    val title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "Ukjent spor" }
+    val artist = obj["artist"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "Ukjent artist" }
+    val album = obj["album"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val cover = obj["coverUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val durationSec = ((obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+    val origin = obj["origin"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "catalog" }
+    return TrackItem(
+        id = tid,
+        number = num,
+        title = title,
+        artist = artist,
+        album = album,
+        durationSec = durationSec,
+        qualityLabel = "AuraSync",
+        artwork = paletteForKey("$artist|$album"),
+        coverUrl = cover,
+        origin = origin,
+        isLiked = liked,
+    )
+}
+
+private fun buildDesktopSyncSnapshot(
+    updatedAt: Long,
+    isTvMode: Boolean,
+    activeProfile: no.aura.amp.desktop.core.UserProfile,
+    profiles: List<no.aura.amp.desktop.core.UserProfile>,
+    activeArl: String?,
+    likes: List<TrackItem>,
+    follows: List<FollowedArtist>,
+    playlists: List<UserPlaylist>,
+    languageCode: String,
+): AuraSnapshot {
+    val activeId = AuraSyncModule.canonicalProfileId(activeProfile.id)
+    val coreProfiles = profiles.map { p ->
+        val pid = AuraSyncModule.canonicalProfileId(p.id)
+        val isAct = pid == activeId
+        AuraProfile(
+            id = pid,
+            name = p.name,
+            role = if (p.isKids) ProfileRole.GUEST else if (pid == "p_admin") ProfileRole.ADMIN else ProfileRole.MEMBER,
+            avatarKey = "avatar_${p.avatarIndex}",
+            customAvatarBase64 = p.customPhotoBase64,
+            updatedAt = updatedAt,
+            credentials = if (isAct && activeArl != null) {
+                ProfileCredentials(deezerArl = activeArl, updatedAt = updatedAt)
+            } else {
+                ProfileCredentials()
+            },
+        )
+    }
+    val profilePocketJson = buildJsonObject {
+        put("updatedAt", JsonPrimitive(updatedAt))
+        put("likedTracks", buildJsonArray { likes.take(500).forEach { add(trackToSyncJson(it)) } })
+        put("playlists", buildJsonArray {
+            playlists.forEach { pl ->
+                add(buildJsonObject {
+                    put("id", JsonPrimitive(pl.id))
+                    put("name", JsonPrimitive(pl.name))
+                    put("subtitle", JsonPrimitive(pl.description))
+                    put("coverUrl", JsonPrimitive(pl.tracks.firstOrNull()?.coverUrl.orEmpty()))
+                    put("tracks", buildJsonArray { pl.tracks.forEach { add(trackToSyncJson(it)) } })
+                })
+            }
+        })
+        put("followedArtists", buildJsonArray {
+            follows.take(300).forEach { f ->
+                add(buildJsonObject {
+                    put("id", JsonPrimitive(f.artistId))
+                    put("name", JsonPrimitive(f.name))
+                    put("cover", JsonPrimitive(f.imageUrl))
+                })
+            }
+        })
+    }
+    val ampLibraryJson = buildJsonObject {
+        put("updatedAt", JsonPrimitive(updatedAt))
+        put("byProfile", buildJsonObject { put(activeId, profilePocketJson) })
+    }
+    val baseSnap = AuraSnapshot(
+        snapshotId = "amp_$updatedAt",
+        createdAt = updatedAt,
+        sourceApp = if (isTvMode) "no.aura.amp.tv" else "no.aura.amp",
+        sourceDeviceId = if (isTvMode) "auraamp-tv" else "auraamp-desktop",
+        core = CoreBundle(
+            activeProfileId = activeId,
+            profiles = coreProfiles,
+            globalPreferences = GlobalPreferences(
+                language = languageCode,
+                screensaverIdleSeconds = activeProfile.screensaverIdleMinutes * 60,
+                updatedAt = updatedAt,
+            ),
+        ),
+    ).withModule(
+        AuraAmpBundle.MODULE_KEY,
+        AuraAmpBundle(
+            preferredAudioQuality = activeProfile.preferredQuality.name,
+            likedTrackIds = likes.take(500).map { it.id },
+            followedArtistIds = follows.take(300).map { it.artistId.ifBlank { "name:${it.name}" } },
+            totalPlaybackMs = activeProfile.totalPlaybackMs,
+            weekPlaybackMs = activeProfile.weekPlaybackMs,
+            weekStartEpochDay = activeProfile.weekStartEpochDay,
+            tracksPlayed = activeProfile.tracksPlayed,
+            updatedAt = updatedAt,
+        ),
+    )
+    return baseSnap.copy(modules = baseSnap.modules + ("amp_library" to ampLibraryJson))
+}
+
+private fun parseIncomingSyncSnapshot(snapshot: AuraSnapshot, localProfileId: String): ParsedSyncSnapshot {
+    val ampMod = snapshot.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)
+    val activeProf = snapshot.core.profiles.firstOrNull { AuraSyncModule.canonicalProfileId(it.id) == localProfileId }
+        ?: snapshot.core.profiles.firstOrNull()
+    val quality = ampMod?.preferredAudioQuality?.let { q ->
+        no.aura.amp.desktop.core.PreferredAudioQuality.entries.firstOrNull { it.name.equals(q, ignoreCase = true) }
+    }
+    val ampLibObj = snapshot.modules["amp_library"] as? JsonObject
+    val profilePocket = ((ampLibObj?.get("byProfile") as? JsonObject)?.get(localProfileId) as? JsonObject) ?: ampLibObj
+    val mergedLikes = mutableListOf<TrackItem>()
+    val mergedPlaylists = mutableListOf<UserPlaylist>()
+    val mergedFollows = mutableListOf<FollowedArtist>()
+    if (profilePocket != null) {
+        (profilePocket["likedTracks"] as? JsonArray)?.forEachIndexed { idx, el ->
+            (el as? JsonObject)?.let { trackFromSyncJson(it, idx + 1, liked = true) }?.let(mergedLikes::add)
+        }
+        (profilePocket["playlists"] as? JsonArray)?.forEach { el ->
+            val plObj = el as? JsonObject ?: return@forEach
+            val plId = plObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (plId.isNotBlank()) {
+                val name = plObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "Playlist" }
+                val desc = plObj["subtitle"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tracks = (plObj["tracks"] as? JsonArray)?.mapIndexedNotNull { idx, tEl ->
+                    (tEl as? JsonObject)?.let { trackFromSyncJson(it, idx + 1) }
+                }.orEmpty()
+                mergedPlaylists.add(UserPlaylist(id = plId, name = name, description = desc, tracks = tracks))
+            }
+        }
+        (profilePocket["followedArtists"] as? JsonArray)?.forEach { el ->
+            val fObj = el as? JsonObject ?: return@forEach
+            val name = fObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (name.isNotBlank()) {
+                mergedFollows.add(
+                    FollowedArtist(
+                        name = name,
+                        imageUrl = fObj["cover"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        artistId = fObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    )
+                )
+            }
+        }
+    }
+    val legacyPls = (snapshot.modules["amp_playlists"] as? JsonObject)?.get("playlists") as? JsonArray
+    legacyPls?.forEach { el ->
+        val plObj = el as? JsonObject ?: return@forEach
+        val plId = plObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (plId.isNotBlank() && mergedPlaylists.none { it.id == plId }) {
+            val name = plObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "Playlist" }
+            val tracks = (plObj["tracks"] as? JsonArray)?.mapIndexedNotNull { idx, tEl ->
+                (tEl as? JsonObject)?.let { trackFromSyncJson(it, idx + 1) }
+            }.orEmpty()
+            mergedPlaylists.add(UserPlaylist(id = plId, name = name, description = "", tracks = tracks))
+        }
+    }
+    return ParsedSyncSnapshot(
+        profileName = activeProf?.name?.takeIf { it.isNotBlank() },
+        avatarIndex = activeProf?.avatarKey?.filter { it.isDigit() }?.toIntOrNull(),
+        customPhotoBase64 = activeProf?.customAvatarBase64,
+        preferredQuality = quality,
+        idleMinutes = (snapshot.core.globalPreferences.screensaverIdleSeconds / 60).takeIf { it > 0 },
+        languageCode = snapshot.core.globalPreferences.language.trim().takeIf { it.isNotBlank() },
+        stats = ampMod?.let { ParsedSyncStats(it.totalPlaybackMs, it.weekPlaybackMs, it.weekStartEpochDay, it.tracksPlayed) },
+        likedTracks = mergedLikes,
+        playlists = mergedPlaylists,
+        followedArtists = mergedFollows,
+        deezerArl = activeProf?.credentials?.deezerArl?.trim().orEmpty(),
+    )
+}
+
+private fun launchSpotifyPlaylistImport(
+    scope: kotlinx.coroutines.CoroutineScope,
+    playlistIdOrUrl: String,
+    fallbackName: String,
+    spotifyImport: SpotifyImportGateway,
+    catalog: CatalogGateway,
+    playlistStore: PlaylistStore,
+    auraCore: AuraCoreRepository,
+    onBusy: (Boolean) -> Unit,
+    onFeedback: (String) -> Unit,
+    onCreated: (String) -> Unit,
+) {
+    scope.launch {
+        onBusy(true)
+        spotifyImport.importPlaylist(playlistIdOrUrl, fallbackName, catalog).onSuccess { res ->
+            if (res.tracks.isNotEmpty()) {
+                playlistStore.createPlaylist(res.playlistName, "Spotify (${res.matchedCount}/${res.totalInSpotify})")?.let { cr ->
+                    res.tracks.forEach { playlistStore.addTrack(cr.id, it) }
+                    onCreated(cr.id)
+                    auraCore.syncPlaylist(cr, isDelete = false)
+                }
+                onFeedback("Importerte «${res.playlistName}» (${res.matchedCount})")
+            } else onFeedback("Fant ingen spor i «${res.playlistName}».")
+        }.onFailure { err -> onFeedback(err.message ?: "Spotify-import feilet.") }
+        onBusy(false)
+    }
+}
+
+private fun launchSpotifyLikedImport(
+    scope: kotlinx.coroutines.CoroutineScope,
+    spotifyImport: SpotifyImportGateway,
+    catalog: CatalogGateway,
+    playlistStore: PlaylistStore,
+    onBusy: (Boolean) -> Unit,
+    onFeedback: (String) -> Unit,
+    onCreated: (String) -> Unit,
+) {
+    scope.launch {
+        onBusy(true)
+        spotifyImport.importLikedSongs(catalog).onSuccess { res ->
+            if (res.tracks.isNotEmpty()) {
+                playlistStore.createPlaylist(res.playlistName, "Spotify (${res.matchedCount}/${res.totalInSpotify})")?.let { cr ->
+                    res.tracks.forEach { playlistStore.addTrack(cr.id, it) }
+                    onCreated(cr.id)
+                }
+                onFeedback("Importerte ${res.matchedCount} likte låter")
+            } else onFeedback("Fant ingen likte låter.")
+        }.onFailure { err -> onFeedback(err.message ?: "Spotify-import feilet.") }
+        onBusy(false)
+    }
+}
+
+private fun handleSelectOutput(
+    deviceId: String,
+    mergedOutputs: List<OutputDevice>,
+    selectedSonosId: String?,
+    isRemoteCasting: Boolean,
+    effectiveState: AuraDesktopState,
+    effectivePosMs: Long,
+    engine: AudioEngine,
+    auraPlay: AuraPlayGateway,
+    onSetSonosId: (String?) -> Unit,
+    onUpdateDevices: (List<OutputDevice>) -> Unit,
+) {
+    val chosen = mergedOutputs.firstOrNull { it.id == deviceId }
+    if (chosen != null && chosen.isRemoteAuraPlay) {
+        if (selectedSonosId != null) {
+            auraPlay.stopSonos(selectedSonosId)
+            onSetSonosId(null)
+        }
+        val queue = effectiveState.activeQueueTracks.ifEmpty { effectiveState.allTracks }
+        val idx = queue.indexOfFirst { it.id == effectiveState.currentTrackId }.coerceAtLeast(0)
+        engine.pause()
+        auraPlay.connectPaired(chosen.deviceId) {
+            auraPlay.handoffQueue(queue, startIndex = idx, positionMs = effectivePosMs)
+        }
+        onUpdateDevices(effectiveState.outputDevices)
+    } else if (chosen != null && chosen.isSonos) {
+        if (isRemoteCasting) auraPlay.disconnectRemote(pauseRemote = true)
+        onSetSonosId(chosen.id)
+        engine.setMute(true)
+        val tr = effectiveState.currentTrack
+        val curTrack = (effectiveState.activeQueueTracks.ifEmpty { effectiveState.allTracks })
+            .firstOrNull { it.id == effectiveState.currentTrackId } ?: tr
+        val streamToPlay = if (curTrack.streamUrl.startsWith("http") && !curTrack.streamUrl.startsWith("http://127.0.0.1:")) {
+            curTrack.streamUrl
+        } else {
+            "stream.mp3"
+        }
+        auraPlay.playTrackOnSonos(chosen.id, curTrack, streamToPlay)
+        onUpdateDevices(effectiveState.outputDevices.map { it.copy(active = false) })
+    } else {
+        if (selectedSonosId != null) {
+            auraPlay.stopSonos(selectedSonosId)
+            onSetSonosId(null)
+            engine.setMute(false)
+        }
+        if (isRemoteCasting) auraPlay.disconnectRemote(pauseRemote = true)
+        onUpdateDevices(effectiveState.outputDevices.map { it.copy(active = it.id == deviceId) })
+    }
+}
+
+private suspend fun performManualAuraSync(
+    auraCore: AuraCoreRepository,
+    auraPlay: AuraPlayGateway,
+    auraCoreInfo: no.aura.amp.desktop.core.AuraCoreConnectionInfo,
+    pairedCount: Int,
+    likesCount: Int,
+    playlistsCount: Int,
+    followedCount: Int,
+    onApplyLibrary: (AuraCoreLibraryData) -> Unit,
+    onSyncBundle: () -> Unit,
+): String {
+    val notes = mutableListOf<String>()
+    var lastErr: Throwable? = null
+    if (auraCoreInfo.connected) {
+        auraCore.loadLibrary().onSuccess(onApplyLibrary).onFailure { lastErr = it }
+        onSyncBundle()
+        if (lastErr == null) notes += auraCoreInfo.serverName.ifBlank { "AuraServer" }
+    }
+    if (pairedCount > 0) {
+        auraPlay.syncSnapshotsWithAllPeersResult().onSuccess { count ->
+            if (count > 0) notes += "$count lokal(e) enhet(er)"
+        }.onFailure { lastErr = it }
+    }
+    return if (notes.isNotEmpty()) {
+        val msg = "Synkronisert med ${notes.joinToString(" + ")}"
+        auraCore.recordSyncOutcome(likesCount, playlistsCount, followedCount, msg)
+        msg
+    } else {
+        val errMsg = lastErr?.message ?: "Ingen AuraServer eller lokal enhet er paret."
+        auraCore.recordSyncOutcome(likesCount, playlistsCount, followedCount, errMsg, errMsg)
+        errMsg
     }
 }

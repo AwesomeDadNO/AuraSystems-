@@ -558,133 +558,167 @@ object AuraSyncManager {
                 }
             }
 
-            val ampLibraryEl = remoteSnapshot.modules[MODULE_KEY_AMP_LIBRARY] as? JsonObject
-            val profilePocket = (ampLibraryEl?.get("byProfile") as? JsonObject)?.get(profileId) as? JsonObject
-                ?: ampLibraryEl
+        val ampLibraryEl = remoteSnapshot.modules[MODULE_KEY_AMP_LIBRARY] as? JsonObject
+        val profilePocket = (ampLibraryEl?.get("byProfile") as? JsonObject)?.get(profileId) as? JsonObject
+            ?: ampLibraryEl
 
-            if (profilePocket != null) {
-                (profilePocket["likedTracks"] as? JsonArray)?.forEach { el ->
-                    val item = el as? JsonObject ?: return@forEach
-                    val id = item["id"]?.jsonPrimitive?.content.orEmpty()
-                    if (id.isBlank()) return@forEach
-                    remoteLikes.add(
-                        buildSyncedTrack(
-                            rawId = id,
-                            title = item["title"]?.jsonPrimitive?.content.orEmpty(),
-                            artist = item["artist"]?.jsonPrimitive?.content.orEmpty(),
-                            album = item["album"]?.jsonPrimitive?.content.orEmpty(),
-                            rawCover = item["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
-                            durationMs = item["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            liked = true
-                        )
+        if (profilePocket != null) {
+            (profilePocket["likedTracks"] as? JsonArray)?.forEach { el ->
+                val item = el as? JsonObject ?: return@forEach
+                val id = item["id"]?.jsonPrimitive?.content.orEmpty()
+                if (id.isBlank()) return@forEach
+                remoteLikes.add(
+                    buildSyncedTrack(
+                        rawId = id,
+                        title = item["title"]?.jsonPrimitive?.content.orEmpty(),
+                        artist = item["artist"]?.jsonPrimitive?.content.orEmpty(),
+                        album = item["album"]?.jsonPrimitive?.content.orEmpty(),
+                        rawCover = item["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                        durationMs = item["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        liked = true
                     )
-                }
-
-                (profilePocket["playlists"] as? JsonArray)?.forEach { el ->
-                    val plObj = el as? JsonObject ?: return@forEach
-                    val plId = plObj["id"]?.jsonPrimitive?.content.orEmpty()
-                    if (plId.isBlank()) return@forEach
-                    val name = plObj["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Spilleliste" }
-                    val desc = plObj["subtitle"]?.jsonPrimitive?.content.orEmpty()
-                    val coverUrl = resolveUrl(mediaBase, plObj["coverUrl"]?.jsonPrimitive?.content.orEmpty())
-                    val tracks = mutableListOf<Track>()
-                    (plObj["tracks"] as? JsonArray)?.forEach { tEl ->
-                        val tObj = tEl as? JsonObject ?: return@forEach
-                        val tid = tObj["id"]?.jsonPrimitive?.content.orEmpty()
-                        if (tid.isBlank()) return@forEach
-                        tracks.add(
-                            buildSyncedTrack(
-                                rawId = tid,
-                                title = tObj["title"]?.jsonPrimitive?.content.orEmpty(),
-                                artist = tObj["artist"]?.jsonPrimitive?.content.orEmpty(),
-                                album = tObj["album"]?.jsonPrimitive?.content.orEmpty(),
-                                rawCover = tObj["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
-                                durationMs = tObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                                liked = false
-                            )
-                        )
-                    }
-                    remotePlaylists.add(
-                        Playlist(
-                            id = plId,
-                            name = name,
-                            subtitle = if (desc.isNotBlank()) desc else "${tracks.size} ${if (tracks.size == 1) "Song" else "Songs"}",
-                            trackCount = tracks.size,
-                            coverUrl = coverUrl.ifBlank { tracks.firstOrNull()?.coverUrl.orEmpty() }
-                        )
-                    )
-                    remoteTracksMap[plId] = tracks
-                }
-
-                (profilePocket["followedArtists"] as? JsonArray)?.forEach { el ->
-                    val item = el as? JsonObject ?: return@forEach
-                    val name = item["name"]?.jsonPrimitive?.content.orEmpty()
-                    if (name.isBlank()) return@forEach
-                    remoteFollows.add(
-                        FollowedArtist(
-                            name = name,
-                            cover = resolveUrl(mediaBase, item["cover"]?.jsonPrimitive?.content.orEmpty()),
-                            id = item["id"]?.jsonPrimitive?.content.orEmpty()
-                        )
-                    )
-                }
-            }
-
-            // Bidirectional merge into local managers (propagating deletes/tombstones before merging)
-            val (unsentLikes, unsentPlaylists, unsentFollows) = withContext(Dispatchers.Main) {
-                PlaylistManager.removePlaylistsById(appContext, remoteDeletedPlaylistIds + com.aura.amp.data.AuraSyncStore.deletedPlaylistIds(appContext, profileId), profileId)
-                val uLikes = PlaylistManager.mergeRemoteLikes(appContext, remoteLikes, profileId)
-                val uPlaylists = PlaylistManager.mergeRemotePlaylists(appContext, remotePlaylists, remoteTracksMap, profileId)
-                val uFollows = FollowManager.mergeRemote(appContext, remoteFollows, profileId)
-                if (libraryTracks.isNotEmpty()) {
-                    PlaylistManager.enrichWithAuraCoreLibrary(appContext, libraryTracks)
-                }
-                Triple(uLikes, uPlaylists, uFollows)
-            }
-
-            // Merge per-profile listening stats from AuraAmpBundle
-            val remoteAmpBundle = remoteSnapshot.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)
-            if (remoteAmpBundle != null) {
-                ListeningStatsManager.mergeRemoteStats(
-                    context = appContext,
-                    totalMs = remoteAmpBundle.totalPlaybackMs,
-                    weekStartDay = remoteAmpBundle.weekStartEpochDay,
-                    weekMs = remoteAmpBundle.weekPlaybackMs,
-                    tracksPlayed = remoteAmpBundle.tracksPlayed,
                 )
             }
-            val localStats = ListeningStatsManager.readRawState(appContext)
-            val statsNeedPush = remoteAmpBundle == null ||
-                localStats.totalPlaybackMs > remoteAmpBundle.totalPlaybackMs ||
-                localStats.weekPlaybackMs > remoteAmpBundle.weekPlaybackMs ||
-                localStats.tracksPlayed > remoteAmpBundle.tracksPlayed
 
-            val hasLocalChanges = unsentLikes.isNotEmpty() ||
-                unsentPlaylists.playlists.isNotEmpty() ||
-                unsentPlaylists.items.isNotEmpty() ||
-                unsentFollows.isNotEmpty() ||
-                statsNeedPush ||
-                (localArl.isNotBlank() && localArl != remoteArl)
-
-            if (hasLocalChanges) {
-                pushCurrentSnapshot(appContext, cleanUrl, token, profileId)
+            (profilePocket["playlists"] as? JsonArray)?.forEach { el ->
+                val plObj = el as? JsonObject ?: return@forEach
+                val plId = plObj["id"]?.jsonPrimitive?.content.orEmpty()
+                if (plId.isBlank()) return@forEach
+                val name = plObj["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Spilleliste" }
+                val desc = plObj["subtitle"]?.jsonPrimitive?.content.orEmpty()
+                val coverUrl = resolveUrl(mediaBase, plObj["coverUrl"]?.jsonPrimitive?.content.orEmpty())
+                val tracks = mutableListOf<Track>()
+                (plObj["tracks"] as? JsonArray)?.forEach { tEl ->
+                    val tObj = tEl as? JsonObject ?: return@forEach
+                    val tid = tObj["id"]?.jsonPrimitive?.content.orEmpty()
+                    if (tid.isBlank()) return@forEach
+                    tracks.add(
+                        buildSyncedTrack(
+                            rawId = tid,
+                            title = tObj["title"]?.jsonPrimitive?.content.orEmpty(),
+                            artist = tObj["artist"]?.jsonPrimitive?.content.orEmpty(),
+                            album = tObj["album"]?.jsonPrimitive?.content.orEmpty(),
+                            rawCover = tObj["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                            durationMs = tObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            liked = false
+                        )
+                    )
+                }
+                remotePlaylists.add(
+                    Playlist(
+                        id = plId,
+                        name = name,
+                        subtitle = if (desc.isNotBlank()) desc else "${tracks.size} ${if (tracks.size == 1) "Song" else "Songs"}",
+                        trackCount = tracks.size,
+                        coverUrl = coverUrl.ifBlank { tracks.firstOrNull()?.coverUrl.orEmpty() }
+                    )
+                )
+                remoteTracksMap[plId] = tracks
             }
 
-            val activeName = _activeProfile.value?.name?.ifBlank { UserPreferences.getAuraCoreProfileName(appContext) }
-                ?: UserPreferences.getAuraCoreProfileName(appContext).ifBlank { profileId }
+            (profilePocket["followedArtists"] as? JsonArray)?.forEach { el ->
+                val item = el as? JsonObject ?: return@forEach
+                val name = item["name"]?.jsonPrimitive?.content.orEmpty()
+                if (name.isBlank()) return@forEach
+                remoteFollows.add(
+                    FollowedArtist(
+                        name = name,
+                        cover = resolveUrl(mediaBase, item["cover"]?.jsonPrimitive?.content.orEmpty()),
+                        id = item["id"]?.jsonPrimitive?.content.orEmpty()
+                    )
+                )
+            }
 
-            _syncStatus.value = _syncStatus.value.copy(
-                active = true,
-                serverUrl = cleanUrl,
-                lastSyncedAt = System.currentTimeMillis(),
-                likesCount = PlaylistManager.likedTracks.value.size,
-                playlistsCount = PlaylistManager.userPlaylists.value.size,
-                followedCount = FollowManager.followedArtists.value.size,
-                libraryTracksCount = libraryTracks.size,
-                activeProfileId = profileId,
-                activeProfileName = activeName,
-                message = tr("Profile synced")
+            (profilePocket["deletedPlaylistIds"] as? JsonArray)?.forEach { el ->
+                el.jsonPrimitive.content.trim().takeIf { it.isNotBlank() }?.let(remoteDeletedPlaylistIds::add)
+            }
+        }
+
+        // Fallback compatibility for peers using `amp_playlists` pocket
+        val legacyPlEl = remoteSnapshot.modules["amp_playlists"] as? JsonObject
+        (legacyPlEl?.get("playlists") as? JsonArray)?.forEach { el ->
+            val plObj = el as? JsonObject ?: return@forEach
+            val plId = plObj["id"]?.jsonPrimitive?.content.orEmpty()
+            if (plId.isBlank() || remotePlaylists.any { it.id == plId }) return@forEach
+            val name = plObj["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Playlist" }
+            val tracks = mutableListOf<Track>()
+            (plObj["tracks"] as? JsonArray)?.forEach { tEl ->
+                val tObj = tEl as? JsonObject ?: return@forEach
+                val tid = tObj["id"]?.jsonPrimitive?.content.orEmpty()
+                if (tid.isBlank()) return@forEach
+                tracks.add(
+                    buildSyncedTrack(
+                        rawId = tid,
+                        title = tObj["title"]?.jsonPrimitive?.content.orEmpty(),
+                        artist = tObj["artist"]?.jsonPrimitive?.content.orEmpty(),
+                        album = tObj["album"]?.jsonPrimitive?.content.orEmpty(),
+                        rawCover = tObj["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                        durationMs = tObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        liked = false
+                    )
+                )
+            }
+            remotePlaylists.add(Playlist(id = plId, name = name, subtitle = "${tracks.size} Songs", trackCount = tracks.size, coverUrl = tracks.firstOrNull()?.coverUrl.orEmpty()))
+            remoteTracksMap[plId] = tracks
+        }
+
+        // Bidirectional merge into local managers (propagating deletes/tombstones before merging)
+        val (unsentLikes, unsentPlaylists, unsentFollows) = withContext(Dispatchers.Main) {
+            PlaylistManager.removePlaylistsById(appContext, remoteDeletedPlaylistIds + com.aura.amp.data.AuraSyncStore.deletedPlaylistIds(appContext, profileId), profileId)
+            val uLikes = PlaylistManager.mergeRemoteLikes(appContext, remoteLikes, profileId)
+            val uPlaylists = PlaylistManager.mergeRemotePlaylists(appContext, remotePlaylists, remoteTracksMap, profileId)
+            val uFollows = FollowManager.mergeRemote(appContext, remoteFollows, profileId)
+            if (libraryTracks.isNotEmpty()) {
+                PlaylistManager.enrichWithAuraCoreLibrary(appContext, libraryTracks)
+            }
+            Triple(uLikes, uPlaylists, uFollows)
+        }
+
+        // Merge per-profile listening stats from AuraAmpBundle
+        val remoteAmpBundle = remoteSnapshot.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)
+        if (remoteAmpBundle != null) {
+            ListeningStatsManager.mergeRemoteStats(
+                context = appContext,
+                totalMs = remoteAmpBundle.totalPlaybackMs,
+                weekStartDay = remoteAmpBundle.weekStartEpochDay,
+                weekMs = remoteAmpBundle.weekPlaybackMs,
+                tracksPlayed = remoteAmpBundle.tracksPlayed,
             )
+        }
+        val localStats = ListeningStatsManager.readRawState(appContext)
+        val statsNeedPush = remoteAmpBundle == null ||
+            localStats.totalPlaybackMs > remoteAmpBundle.totalPlaybackMs ||
+            localStats.weekPlaybackMs > remoteAmpBundle.weekPlaybackMs ||
+            localStats.tracksPlayed > remoteAmpBundle.tracksPlayed
+
+        val hasLocalChanges = unsentLikes.isNotEmpty() ||
+            unsentPlaylists.playlists.isNotEmpty() ||
+            unsentPlaylists.items.isNotEmpty() ||
+            unsentFollows.isNotEmpty() ||
+            statsNeedPush ||
+            (localArl.isNotBlank() && localArl != remoteArl)
+
+        if (hasLocalChanges) {
+            pushCurrentSnapshot(appContext, cleanUrl, token, profileId)
+        }
+
+        val nowSynced = System.currentTimeMillis()
+        UserPreferences.setAuraSyncLastAt(appContext, nowSynced)
+        val activeName = _activeProfile.value?.name?.ifBlank { UserPreferences.getAuraCoreProfileName(appContext) }
+            ?: UserPreferences.getAuraCoreProfileName(appContext).ifBlank { profileId }
+
+        _syncStatus.value = _syncStatus.value.copy(
+            active = true,
+            serverUrl = cleanUrl,
+            lastSyncedAt = nowSynced,
+            likesCount = PlaylistManager.likedTracks.value.size,
+            playlistsCount = PlaylistManager.userPlaylists.value.size,
+            followedCount = FollowManager.followedArtists.value.size,
+            libraryTracksCount = libraryTracks.size,
+            activeProfileId = profileId,
+            activeProfileName = activeName,
+            message = tr("Profile synced")
+        )
 
             Result.success(true)
         } catch (e: Exception) {
@@ -940,16 +974,55 @@ object AuraSyncManager {
         }
 
         val base = lastSnapshot
+        val likedTracks = PlaylistManager.likedTracks.value
+        val playlists = PlaylistManager.userPlaylists.value
+        val followed = FollowManager.followedArtists.value
         val localStats = ListeningStatsManager.readRawState(appContext)
+        val deletedIds = com.aura.amp.data.AuraSyncStore.deletedPlaylistIds(appContext, profileId)
         val handoffAmpBundle = AuraAmpBundle(
-            likedTrackIds = PlaylistManager.likedTracks.value.map { it.id },
-            followedArtistIds = FollowManager.followedArtists.value.map { FollowManager.syncId(it) },
+            likedTrackIds = likedTracks.map { it.id },
+            followedArtistIds = followed.map { FollowManager.syncId(it) },
             totalPlaybackMs = localStats.totalPlaybackMs,
             weekPlaybackMs = localStats.weekPlaybackMs,
             weekStartEpochDay = localStats.weekStartEpochDay,
             tracksPlayed = localStats.tracksPlayed,
             updatedAt = now,
         )
+        val profilePocketJson = buildJsonObject {
+            put("updatedAt", JsonPrimitive(now))
+            put("likedTracks", buildJsonArray { likedTracks.forEach { add(trackToJson(it)) } })
+            put("playlists", buildJsonArray {
+                playlists.forEach { pl ->
+                    val plTracks = PlaylistManager.tracksOf(pl.id)
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive(pl.id))
+                        put("name", JsonPrimitive(pl.name))
+                        put("subtitle", JsonPrimitive(pl.subtitle))
+                        put("coverUrl", JsonPrimitive(pl.coverUrl))
+                        put("tracks", buildJsonArray { plTracks.forEach { add(trackToJson(it)) } })
+                    })
+                }
+            })
+            put("followedArtists", buildJsonArray {
+                followed.forEach { a ->
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive(a.id))
+                        put("name", JsonPrimitive(a.name))
+                        put("cover", JsonPrimitive(a.cover))
+                    })
+                }
+            })
+            if (deletedIds.isNotEmpty()) {
+                put("deletedPlaylistIds", buildJsonArray { deletedIds.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
+        val existingLib = base?.modules?.get(MODULE_KEY_AMP_LIBRARY) as? JsonObject
+        val existingByProfile = (existingLib?.get("byProfile") as? JsonObject)?.toMutableMap() ?: linkedMapOf()
+        existingByProfile[profileId] = profilePocketJson
+        val ampLibraryJson = buildJsonObject {
+            put("updatedAt", JsonPrimitive(now))
+            put("byProfile", JsonObject(existingByProfile))
+        }
         val profile = AuraProfile(
             id = profileId,
             name = activeName,
@@ -960,6 +1033,9 @@ object AuraSyncManager {
 
         return if (base != null) {
             val mergedProfiles = base.core.profiles.filterNot { canonicalProfileId(it.id) == canonicalProfileId(profileId) } + profile
+            val nextModules = LinkedHashMap(base.modules)
+            nextModules[AuraAmpBundle.MODULE_KEY] = AuraJson.encodeToJsonElement(AuraAmpBundle.serializer(), handoffAmpBundle)
+            nextModules[MODULE_KEY_AMP_LIBRARY] = ampLibraryJson
             base.copy(
                 createdAt = now,
                 sourceApp = "AuraAmp",
@@ -968,7 +1044,8 @@ object AuraSyncManager {
                     profiles = mergedProfiles,
                     trustedPeers = if (trusted.isNotEmpty()) trusted else base.core.trustedPeers,
                 ),
-            ).withModule(AuraAmpBundle.MODULE_KEY, handoffAmpBundle)
+                modules = nextModules,
+            )
         } else {
             AuraSnapshot(
                 snapshotId = "amp-local-$now",
@@ -980,7 +1057,11 @@ object AuraSyncManager {
                     profiles = listOf(profile),
                     trustedPeers = trusted,
                 ),
-            ).withModule(AuraAmpBundle.MODULE_KEY, handoffAmpBundle)
+                modules = mapOf(
+                    AuraAmpBundle.MODULE_KEY to AuraJson.encodeToJsonElement(AuraAmpBundle.serializer(), handoffAmpBundle),
+                    MODULE_KEY_AMP_LIBRARY to ampLibraryJson,
+                ),
+            )
         }
     }
 
@@ -1101,6 +1182,199 @@ object AuraSyncManager {
             )
         }
         true
+    }
+
+    /** Applies a snapshot received directly over P2P AuraConnect (without requiring AuraServer). */
+    suspend fun applyPeerSnapshot(context: Context, snapshot: AuraSnapshot): Boolean = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (!UserPreferences.isAuraSyncEnabled(appContext)) return@withContext false
+        val profileId = canonicalProfileId(UserPreferences.getAuraCoreProfileId(appContext))
+        if (canonicalProfileId(snapshot.core.activeProfileId) != profileId) {
+            return@withContext false
+        }
+        lastSnapshot = snapshot
+        val remoteProf = snapshot.core.profiles.firstOrNull { canonicalProfileId(it.id) == profileId }
+        remoteProf?.credentials?.deezerArl?.trim()?.takeIf { it.length >= 32 }?.let { arl ->
+            if (UserPreferences.getDeezerArlToken(appContext).trim().isBlank()) {
+                UserPreferences.setDeezerArlToken(appContext, arl)
+            }
+        }
+        val ampLibraryEl = snapshot.modules[MODULE_KEY_AMP_LIBRARY] as? JsonObject
+        val profilePocket = (ampLibraryEl?.get("byProfile") as? JsonObject)?.get(profileId) as? JsonObject ?: ampLibraryEl
+        val remoteLikes = mutableListOf<Track>()
+        val remotePlaylists = mutableListOf<Playlist>()
+        val remoteTracksMap = mutableMapOf<String, List<Track>>()
+        val remoteFollows = mutableListOf<FollowedArtist>()
+        val remoteDeletedIds = linkedSetOf<String>()
+        if (profilePocket != null) {
+            (profilePocket["likedTracks"] as? JsonArray)?.forEach { el ->
+                val item = el as? JsonObject ?: return@forEach
+                val id = item["id"]?.jsonPrimitive?.content.orEmpty()
+                if (id.isNotBlank()) {
+                    remoteLikes.add(
+                        Track(
+                            id = id,
+                            title = item["title"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Unknown" },
+                            artist = item["artist"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Unknown Artist" },
+                            album = item["album"]?.jsonPrimitive?.content.orEmpty(),
+                            coverUrl = item["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                            durationSeconds = ((item["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L) / 1000L).toInt().coerceAtLeast(0),
+                            origin = inferOrigin(id),
+                            isLiked = true,
+                        )
+                    )
+                }
+            }
+            (profilePocket["playlists"] as? JsonArray)?.forEach { el ->
+                val plObj = el as? JsonObject ?: return@forEach
+                val plId = plObj["id"]?.jsonPrimitive?.content.orEmpty()
+                if (plId.isBlank()) return@forEach
+                val name = plObj["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Playlist" }
+                val tracks = mutableListOf<Track>()
+                (plObj["tracks"] as? JsonArray)?.forEach { tEl ->
+                    val tObj = tEl as? JsonObject ?: return@forEach
+                    val tid = tObj["id"]?.jsonPrimitive?.content.orEmpty()
+                    if (tid.isNotBlank()) {
+                        tracks.add(
+                            Track(
+                                id = tid,
+                                title = tObj["title"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Unknown" },
+                                artist = tObj["artist"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Unknown Artist" },
+                                album = tObj["album"]?.jsonPrimitive?.content.orEmpty(),
+                                coverUrl = tObj["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                                durationSeconds = ((tObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L) / 1000L).toInt().coerceAtLeast(0),
+                                origin = inferOrigin(tid),
+                            )
+                        )
+                    }
+                }
+                remotePlaylists.add(Playlist(id = plId, name = name, subtitle = "${tracks.size} Songs", trackCount = tracks.size, coverUrl = tracks.firstOrNull()?.coverUrl.orEmpty()))
+                remoteTracksMap[plId] = tracks
+            }
+            (profilePocket["followedArtists"] as? JsonArray)?.forEach { el ->
+                val item = el as? JsonObject ?: return@forEach
+                val name = item["name"]?.jsonPrimitive?.content.orEmpty()
+                if (name.isNotBlank()) remoteFollows.add(FollowedArtist(name = name, cover = item["cover"]?.jsonPrimitive?.content.orEmpty(), id = item["id"]?.jsonPrimitive?.content.orEmpty()))
+            }
+            (profilePocket["deletedPlaylistIds"] as? JsonArray)?.forEach { el ->
+                el.jsonPrimitive.content.trim().takeIf { it.isNotBlank() }?.let(remoteDeletedIds::add)
+            }
+        }
+        withContext(Dispatchers.Main) {
+            PlaylistManager.removePlaylistsById(appContext, remoteDeletedIds + com.aura.amp.data.AuraSyncStore.deletedPlaylistIds(appContext, profileId), profileId)
+            PlaylistManager.mergeRemoteLikes(appContext, remoteLikes, profileId)
+            PlaylistManager.mergeRemotePlaylists(appContext, remotePlaylists, remoteTracksMap, profileId)
+            FollowManager.mergeRemote(appContext, remoteFollows, profileId)
+        }
+        snapshot.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)?.let { amp ->
+            ListeningStatsManager.mergeRemoteStats(appContext, amp.totalPlaybackMs, amp.weekStartEpochDay, amp.weekPlaybackMs, amp.tracksPlayed)
+        }
+        val now = System.currentTimeMillis()
+        UserPreferences.setAuraSyncLastAt(appContext, now)
+        _syncStatus.value = _syncStatus.value.copy(
+            active = true,
+            lastSyncedAt = now,
+            likesCount = PlaylistManager.likedTracks.value.size,
+            playlistsCount = PlaylistManager.userPlaylists.value.size,
+            followedCount = FollowManager.followedArtists.value.size,
+            activeProfileId = profileId,
+            message = tr("Synced directly with local device"),
+        )
+        true
+    }
+
+    suspend fun applyPeerBundle(context: Context, bundle: no.aura.connect.modules.sync.ProfileBundle): Boolean = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (!UserPreferences.isAuraSyncEnabled(appContext)) return@withContext false
+        val profileId = canonicalProfileId(UserPreferences.getAuraCoreProfileId(appContext))
+        if (canonicalProfileId(bundle.profileId) != profileId) return@withContext false
+        bundle.deezerArl?.trim()?.takeIf { it.length >= 32 }?.let { arl ->
+            if (UserPreferences.getDeezerArlToken(appContext).trim().isBlank()) {
+                UserPreferences.setDeezerArlToken(appContext, arl)
+            }
+        }
+        val likes = bundle.likedTracks.map { t ->
+            Track(id = t.id, title = t.title, artist = t.artist, album = t.album, coverUrl = t.coverUrl.orEmpty(), origin = t.source.ifBlank { inferOrigin(t.id) }, durationSeconds = (t.durationMs / 1000L).toInt().coerceAtLeast(0), isLiked = true)
+        }
+        val pls = mutableListOf<Playlist>()
+        val tracksMap = mutableMapOf<String, List<Track>>()
+        bundle.playlists.forEach { pl ->
+            val ts = pl.tracks.map { t -> Track(id = t.id, title = t.title, artist = t.artist, album = t.album, coverUrl = t.coverUrl.orEmpty(), origin = t.source.ifBlank { inferOrigin(t.id) }, durationSeconds = (t.durationMs / 1000L).toInt().coerceAtLeast(0)) }
+            pls.add(Playlist(id = pl.id, name = pl.title, subtitle = pl.description.ifBlank { "${ts.size} Songs" }, trackCount = ts.size, coverUrl = ts.firstOrNull()?.coverUrl.orEmpty()))
+            tracksMap[pl.id] = ts
+        }
+        withContext(Dispatchers.Main) {
+            PlaylistManager.mergeRemoteLikes(appContext, likes, profileId)
+            PlaylistManager.mergeRemotePlaylists(appContext, pls, tracksMap, profileId)
+        }
+        val now = System.currentTimeMillis()
+        UserPreferences.setAuraSyncLastAt(appContext, now)
+        _syncStatus.value = _syncStatus.value.copy(
+            active = true,
+            lastSyncedAt = now,
+            likesCount = PlaylistManager.likedTracks.value.size,
+            playlistsCount = PlaylistManager.userPlaylists.value.size,
+            followedCount = FollowManager.followedArtists.value.size,
+            activeProfileId = profileId,
+            message = tr("Synced directly with local device"),
+        )
+        true
+    }
+
+    /** Unified AuraSync entrypoint: syncs with AuraServer (if paired) and/or trusted P2P devices (without AuraServer). */
+    suspend fun syncAll(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (!UserPreferences.isAuraSyncEnabled(appContext)) {
+            val msg = tr("AuraSync is disabled.")
+            _syncStatus.value = _syncStatus.value.copy(message = msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val hasServer = UserPreferences.isAuraCoreConnected(appContext)
+        val hasPeers = com.aura.amp.AuraConnectManager.pairedTvs.value.isNotEmpty()
+        if (!hasServer && !hasPeers) {
+            val msg = tr("Pair an AuraServer or a local device first.")
+            _syncStatus.value = _syncStatus.value.copy(message = msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val notes = mutableListOf<String>()
+        var anySuccess = false
+        var lastErr: Throwable? = null
+        if (hasServer) {
+            pullAndMerge(appContext, force = true)
+                .onSuccess {
+                    anySuccess = true
+                    notes += "AuraServer"
+                }
+                .onFailure { lastErr = it }
+        }
+        if (hasPeers) {
+            com.aura.amp.AuraConnectManager.syncWithPairedPeers()
+                .onSuccess { count ->
+                    if (count > 0) {
+                        anySuccess = true
+                        notes += tr("%s local device(s)", count)
+                    }
+                }
+                .onFailure { lastErr = it }
+        }
+        val now = System.currentTimeMillis()
+        return@withContext if (anySuccess) {
+            UserPreferences.setAuraSyncLastAt(appContext, now)
+            val msg = tr("Synced with %s", notes.joinToString(" + "))
+            _syncStatus.value = _syncStatus.value.copy(
+                active = true,
+                lastSyncedAt = now,
+                likesCount = PlaylistManager.likedTracks.value.size,
+                playlistsCount = PlaylistManager.userPlaylists.value.size,
+                followedCount = FollowManager.followedArtists.value.size,
+                message = msg,
+            )
+            Result.success(msg)
+        } else {
+            val errMsg = lastErr?.message ?: tr("No sync target answered.")
+            _syncStatus.value = _syncStatus.value.copy(message = tr("Sync failed: %s", errMsg))
+            Result.failure(lastErr ?: IllegalStateException(errMsg))
+        }
     }
 
     // ---- Low-level HTTP helpers ----

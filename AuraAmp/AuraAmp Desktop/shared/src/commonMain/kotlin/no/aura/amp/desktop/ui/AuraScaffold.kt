@@ -711,6 +711,7 @@ fun AuraScaffold(
                                 onActivateAuraGuard = onActivateAuraGuard,
                                 onTailnetAction = onTailnetAction,
                                 onPairCore = onPairCore,
+                                syncSnapshot = syncSnapshot,
                                 onSyncCore = onSyncCore,
                                 onUnpairCore = onUnpairCore,
                                 isAdmin = isAdmin,

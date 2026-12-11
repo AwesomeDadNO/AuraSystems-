@@ -231,28 +231,34 @@ class DesktopAuraPlayGateway(
         observeNodeFlows()
     }
 
+    private fun refreshPairedDevicesList() {
+        val peers = node.pairedPeers.value
+        val connectedIds = node.connectedPeers.value.map { it.device.id }.toSet()
+        val deduped = LinkedHashMap<String, AuraPlayDevice>()
+        for (p in peers) {
+            if (p.device.id == localDeviceId) continue
+            val ep = p.lastEndpoint
+            val cand = AuraPlayDevice(
+                deviceId = p.device.id,
+                name = p.device.name,
+                host = ep?.host.orEmpty(),
+                port = ep?.port ?: NodeEndpoint.DEFAULT_PORT,
+                type = p.device.platform.name,
+                isPaired = true,
+                isConnected = p.device.id in connectedIds,
+            )
+            val prev = deduped[p.device.id]
+            if (prev == null || preferDevice(cand, prev)) deduped[p.device.id] = cand
+        }
+        _pairedDevices.value = deduped.values.toList()
+    }
+
     private fun observeNodeFlows() {
         scope.launch {
-            node.pairedPeers.collect { peers ->
-                val connectedIds = node.connectedPeers.value.map { it.device.id }.toSet()
-                val deduped = LinkedHashMap<String, AuraPlayDevice>()
-                for (p in peers) {
-                    if (p.device.id == localDeviceId) continue
-                    val ep = p.lastEndpoint
-                    val cand = AuraPlayDevice(
-                        deviceId = p.device.id,
-                        name = p.device.name,
-                        host = ep?.host.orEmpty(),
-                        port = ep?.port ?: NodeEndpoint.DEFAULT_PORT,
-                        type = p.device.platform.name,
-                        isPaired = true,
-                        isConnected = p.device.id in connectedIds,
-                    )
-                    val prev = deduped[p.device.id]
-                    if (prev == null || preferDevice(cand, prev)) deduped[p.device.id] = cand
-                }
-                _pairedDevices.value = deduped.values.toList()
-            }
+            node.pairedPeers.collect { refreshPairedDevicesList() }
+        }
+        scope.launch {
+            node.connectedPeers.collect { refreshPairedDevicesList() }
         }
         scope.launch {
             node.discoveredNodes.collect { found ->
@@ -357,9 +363,32 @@ class DesktopAuraPlayGateway(
 
     override fun syncSnapshotsWithAllPeers() {
         scope.launch {
-            for (peer in node.connectedPeers.value) {
-                syncModule.pullSnapshot(peer.device.id)
+            syncSnapshotsWithAllPeersResult()
+        }
+    }
+
+    override suspend fun syncSnapshotsWithAllPeersResult(): Result<Int> {
+        val peers = node.pairedPeers.value.filter { it.device.id != localDeviceId }
+        if (peers.isEmpty()) return Result.success(0)
+        val localSnap = localBridge?.exportSnapshot()
+        var syncedCount = 0
+        var lastError: Throwable? = null
+        for (peer in peers) {
+            val connected = node.connectedPeers.value.any { it.device.id == peer.device.id } ||
+                node.connectToPairedPeer(peer.device.id).onFailure { lastError = it }.isSuccess
+            if (!connected) continue
+            if (localSnap != null) {
+                syncModule.pushSnapshot(localSnap)
             }
+            val pulled = syncModule.pullSnapshot(peer.device.id)
+            if (pulled != null || localSnap != null) {
+                syncedCount++
+            }
+        }
+        return if (syncedCount > 0 || lastError == null) {
+            Result.success(syncedCount)
+        } else {
+            Result.failure(lastError ?: IllegalStateException("Ingen paret enhet svarte"))
         }
     }
 
@@ -389,6 +418,7 @@ class DesktopAuraPlayGateway(
     override fun scan() {
         _phase.value = AuraPlayPhase.SCANNING
         _statusMessage.value = "Søker etter AuraConnect-enheter på LAN & Tailscale…"
+        node.triggerDiscoveryScan()
         scope.launch {
             speakerModule.listSpeakers()
             SonosLanBridge.discoverSpeakers()

@@ -25,7 +25,8 @@ data class AmcServerInfo(
     val serverId: String,
     val serverName: String,
     val baseUrl: String,
-    val apiVersion: Int = 1
+    val apiVersion: Int = 1,
+    val tlsPin: String = "",
 )
 
 data class AmcPairResult(
@@ -113,36 +114,81 @@ object AmcManager {
     private val _librarySummary = MutableStateFlow<AmcLibrarySummary?>(null)
     val librarySummary: StateFlow<AmcLibrarySummary?> = _librarySummary.asStateFlow()
 
-    /** Broadcasts AURA-DISCOVER|1 on UDP port 47132 to discover AuraCore & AMC servers. */
-    suspend fun discoverServers(timeoutMs: Long = 3000): List<AmcServerInfo> = withContext(Dispatchers.IO) {
+    /** Broadcasts AURA-DISCOVER|1 on UDP port 47132 across all LAN subnet broadcasts to discover AuraServer. */
+    suspend fun discoverServers(timeoutMs: Long = 3000, context: Context? = null): List<AmcServerInfo> = withContext(Dispatchers.IO) {
         val servers = mutableListOf<AmcServerInfo>()
         var socket: DatagramSocket? = null
+        val multicastLock = runCatching {
+            val wm = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            wm?.createMulticastLock("AuraAmpServerDiscovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
         try {
             socket = DatagramSocket()
             socket.broadcast = true
-            socket.soTimeout = 800
+            socket.soTimeout = 700
 
             val probe = "AURA-DISCOVER|1".toByteArray(Charsets.UTF_8)
-            val packet = DatagramPacket(probe, probe.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT)
-            socket.send(packet)
+            val targets = buildList {
+                runCatching {
+                    java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().forEach { ni ->
+                        if (ni.isUp && !ni.isLoopback) {
+                            ni.interfaceAddresses.forEach { ia ->
+                                val bcast = ia.broadcast
+                                if (bcast is java.net.Inet4Address) add(bcast)
+                            }
+                        }
+                    }
+                }
+                add(InetAddress.getByName("255.255.255.255"))
+            }.distinctBy { it.hostAddress }
 
-            val buffer = ByteArray(2048)
+            targets.forEach { addr ->
+                runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
+            }
+            kotlinx.coroutines.delay(350)
+            targets.forEach { addr ->
+                runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
+            }
+
+            val buffer = ByteArray(4096)
             val startMs = System.currentTimeMillis()
             while (System.currentTimeMillis() - startMs < timeoutMs) {
                 try {
                     val recvPacket = DatagramPacket(buffer, buffer.size)
                     socket.receive(recvPacket)
                     val msg = String(recvPacket.data, 0, recvPacket.length, Charsets.UTF_8).trim()
-                    val parts = msg.split("|")
-                    if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
-                        val apiVer = parts[1].toIntOrNull() ?: 1
-                        val serverId = parts[2]
-                        val serverName = parts[3]
-                        val port = parts[5].toIntOrNull() ?: 8989
-                        val ip = recvPacket.address.hostAddress ?: continue
-                        val baseUrl = "http://$ip:$port"
-                        if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
-                            servers.add(AmcServerInfo(serverId, serverName, baseUrl, apiVer))
+                    val ip = recvPacket.address.hostAddress ?: continue
+                    if (msg.startsWith("{")) {
+                        runCatching {
+                            val obj = JSONObject(msg)
+                            val type = obj.optString("type").uppercase()
+                            if (type == "CORE" || type == "SERVER") {
+                                val serverId = obj.optString("server_id").takeIf { it.isNotBlank() } ?: return@runCatching
+                                val serverName = obj.optString("server_name").takeIf { it.isNotBlank() } ?: "AuraServer"
+                                val apiVer = obj.optInt("api", 1)
+                                val httpsPort = obj.optInt("https_port", obj.optInt("port", 8443)).takeIf { it in 1..65535 } ?: 8443
+                                val pin = obj.optString("pin", "").trim()
+                                val literal = if (':' in ip && !ip.startsWith("[")) "[$ip]" else ip
+                                val baseUrl = "https://$literal:$httpsPort"
+                                if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                    servers.add(AmcServerInfo(serverId, serverName, baseUrl, apiVer, pin))
+                                }
+                            }
+                        }
+                    } else {
+                        val parts = msg.split("|")
+                        if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
+                            val apiVer = parts[1].toIntOrNull() ?: 1
+                            val serverId = parts[2]
+                            val serverName = parts[3]
+                            val port = parts[5].toIntOrNull() ?: 8989
+                            val baseUrl = "http://$ip:$port"
+                            if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                servers.add(AmcServerInfo(serverId, serverName, baseUrl, apiVer))
+                            }
                         }
                     }
                 } catch (_: SocketTimeoutException) {
@@ -151,11 +197,30 @@ object AmcManager {
         } catch (_: Exception) {
         } finally {
             try { socket?.close() } catch (_: Exception) {}
+            runCatching { multicastLock?.release() }
         }
         val rankedUrls = no.aura.sdk.AuraSdkBridge.prioritizeEndpoints(servers.map { it.baseUrl })
         val orderMap = rankedUrls.withIndex().associate { (i, u) -> u.trimEnd('/') to i }
         servers.distinctBy { it.serverId }
             .sortedBy { orderMap[it.baseUrl.trimEnd('/')] ?: Int.MAX_VALUE }
+    }
+
+    private fun normalizeServerUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val uri = runCatching { java.net.URI(withScheme) }.getOrNull()
+        val host = uri?.host.orEmpty()
+        return if (uri != null && uri.port == -1 && host.isNotBlank() && !trimmed.startsWith("http://", ignoreCase = true)) {
+            val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
+            "https://$literal:8443"
+        } else {
+            withScheme
+        }
     }
 
     /** Claims a 6-digit pairing code from AuraCore / AMC via POST /api/v1/link/claim over pinned HTTPS. */
@@ -169,7 +234,8 @@ object AmcManager {
         publicKeySpkiBase64: String? = null,
     ): Result<AmcPairResult> = withContext(Dispatchers.IO) {
         try {
-            val plainUrl = baseUrl.trim().trimEnd('/')
+            val plainUrl = normalizeServerUrl(baseUrl)
+            if (plainUrl.isBlank()) return@withContext Result.failure(Exception("Enter the AuraServer address (e.g. https://192.168.10.248:8443)."))
             val cleanCode = code.trim().replace(Regex("[^0-9]"), "")
             if (cleanCode.length != 6) return@withContext Result.failure(Exception("The pairing code must be 6 digits."))
             // Enforce verified TLS-pinned HTTPS for all pairing & credential exchange (no insecure HTTP fallback).
@@ -177,7 +243,7 @@ object AmcManager {
             val cleanUrl = qrOffer?.address ?: twin?.url ?: plainUrl
             val pin = qrOffer?.pin ?: twin?.pin
             if (!cleanUrl.startsWith("https://", ignoreCase = true) || pin.isNullOrBlank() || !AuraCoreTls.validPin(pin)) {
-                return@withContext Result.failure(Exception("AuraCore pairing requires verified TLS pinning (HTTPS)."))
+                return@withContext Result.failure(Exception("Could not verify AuraServer HTTPS/TLS pin at $plainUrl. Check the IP/port (8443) or Tailscale connection."))
             }
             if (qrOffer != null) {
                 val info = AuraCoreTls.openPinned(URL("$cleanUrl/api/v1/link/info"), pin).apply {
@@ -261,7 +327,16 @@ object AmcManager {
             if (qrOffer != null && serverId != qrOffer.serverId) {
                 return@withContext Result.failure(Exception("AuraCore server does not match the QR code."))
             }
-            Result.success(AmcPairResult(token, serverId, serverName, cleanUrl, twin?.let { plainUrl }, pin))
+            Result.success(
+                AmcPairResult(
+                    token = token,
+                    serverId = serverId,
+                    serverName = serverName,
+                    baseUrl = cleanUrl,
+                    plainUrl = if (plainUrl.startsWith("http://", ignoreCase = true)) twin?.let { plainUrl } else null,
+                    pin = pin,
+                )
+            )
         } catch (e: Exception) {
             Result.failure(Exception("Could not connect to AuraCore: ${e.message}"))
         }

@@ -83,7 +83,7 @@ fun AuraAmpOnboardingOverlay(
 ) {
     var step by remember { mutableStateOf(OnboardingStep.CHOOSE) }
     var serverUrl by remember(discoveredCoreServers) {
-        mutableStateOf(discoveredCoreServers.firstOrNull()?.baseUrl ?: "http://192.168.10.239:8989")
+        mutableStateOf(discoveredCoreServers.firstOrNull()?.baseUrl.orEmpty())
     }
     var pinCode by remember { mutableStateOf("") }
     var profileName by remember { mutableStateOf(t("Main Profile")) }
@@ -253,7 +253,7 @@ fun AuraAmpOnboardingOverlay(
                             OnboardingTextField(
                                 value = serverUrl,
                                 onValueChange = { serverUrl = it },
-                                placeholder = "http://192.168.10.239:8989",
+                                placeholder = "https://192.168.10.248:8443 or Tailscale",
                                 modifier = Modifier.weight(0.62f),
                             )
                             OnboardingTextField(

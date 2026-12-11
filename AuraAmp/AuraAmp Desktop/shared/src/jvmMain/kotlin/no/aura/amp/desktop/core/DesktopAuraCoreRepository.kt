@@ -131,8 +131,44 @@ class DesktopAuraCoreRepository(
     }
     override val connectionInfo: StateFlow<AuraCoreConnectionInfo> = _connectionInfo.asStateFlow()
 
-    private val _syncSnapshot = MutableStateFlow(AuraSyncSnapshot())
+    private val _syncSnapshot = MutableStateFlow(
+        AuraSyncSnapshot(
+            enabled = vault.get("aurasync.enabled") != "false",
+            lastSyncedMs = vault.get("aurasync.lastSyncedMs")?.toLongOrNull() ?: 0L,
+        )
+    )
     override val syncSnapshot: StateFlow<AuraSyncSnapshot> = _syncSnapshot.asStateFlow()
+
+    override fun setSyncEnabled(enabled: Boolean) {
+        vault.put("aurasync.enabled", enabled.toString())
+        _syncSnapshot.value = _syncSnapshot.value.copy(
+            enabled = enabled,
+            statusMessage = if (enabled) "AuraSync er aktivert" else "AuraSync er slått av",
+            errorMessage = null,
+        )
+    }
+
+    override fun recordSyncOutcome(
+        likesCount: Int,
+        playlistsCount: Int,
+        followedCount: Int,
+        statusMessage: String,
+        errorMessage: String?,
+    ) {
+        val now = System.currentTimeMillis()
+        if (errorMessage == null) {
+            vault.put("aurasync.lastSyncedMs", now.toString())
+        }
+        _syncSnapshot.value = _syncSnapshot.value.copy(
+            active = errorMessage == null,
+            lastSyncedMs = if (errorMessage == null) now else _syncSnapshot.value.lastSyncedMs,
+            likesCount = likesCount,
+            playlistsCount = playlistsCount,
+            followedCount = followedCount,
+            statusMessage = statusMessage,
+            errorMessage = errorMessage,
+        )
+    }
 
     @Volatile private var activeSyncProfileId: String = "p_admin"
 
@@ -216,24 +252,49 @@ class DesktopAuraCoreRepository(
             targets.forEach { addr ->
                 runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
             }
+            runCatching {
+                kotlinx.coroutines.delay(350)
+                targets.forEach { addr ->
+                    runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
+                }
+            }
 
-            val buffer = ByteArray(2048)
+            val buffer = ByteArray(4096)
             val startMs = System.currentTimeMillis()
             while (System.currentTimeMillis() - startMs < timeoutMs) {
                 try {
                     val recv = DatagramPacket(buffer, buffer.size)
                     socket.receive(recv)
                     val msg = String(recv.data, 0, recv.length, Charsets.UTF_8).trim()
-                    val parts = msg.split("|")
-                    if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
-                        val apiVer = parts[1].toIntOrNull() ?: 1
-                        val serverId = parts[2]
-                        val serverName = parts[3]
-                        val port = parts[5].toIntOrNull() ?: 8989
-                        val ip = recv.address.hostAddress ?: continue
-                        val baseUrl = "http://$ip:$port"
-                        if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
-                            servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer))
+                    val ip = recv.address.hostAddress ?: continue
+                    if (msg.startsWith("{")) {
+                        runCatching {
+                            val obj = JSONObject(msg)
+                            val type = obj.optString("type").uppercase()
+                            if (type == "CORE" || type == "SERVER") {
+                                val serverId = obj.optString("server_id").takeIf { it.isNotBlank() } ?: return@runCatching
+                                val serverName = obj.optString("server_name").takeIf { it.isNotBlank() } ?: "AuraServer"
+                                val apiVer = obj.optInt("api", 1)
+                                val httpsPort = obj.optInt("https_port", obj.optInt("port", 8443)).takeIf { it in 1..65535 } ?: 8443
+                                val pin = obj.optString("pin", "").trim()
+                                val literal = if (':' in ip && !ip.startsWith("[")) "[$ip]" else ip
+                                val baseUrl = "https://$literal:$httpsPort"
+                                if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                    servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer, pin))
+                                }
+                            }
+                        }
+                    } else {
+                        val parts = msg.split("|")
+                        if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
+                            val apiVer = parts[1].toIntOrNull() ?: 1
+                            val serverId = parts[2]
+                            val serverName = parts[3]
+                            val port = parts[5].toIntOrNull() ?: 8989
+                            val baseUrl = "http://$ip:$port"
+                            if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer))
+                            }
                         }
                     }
                 } catch (_: SocketTimeoutException) {
@@ -256,7 +317,7 @@ class DesktopAuraCoreRepository(
     ): Result<AuraCoreConnectionInfo> = withContext(Dispatchers.IO) {
         try {
             val normalizedInput = normalizeBaseUrl(baseUrl)
-            if (normalizedInput.isBlank()) return@withContext Result.failure(Exception("Oppgi serveradresse (f.eks. http://192.168.1.10:8989)."))
+            if (normalizedInput.isBlank()) return@withContext Result.failure(Exception("Oppgi serveradresse (f.eks. https://192.168.10.248:8443 eller Tailscale-navn)."))
             val cleanCode = code.trim().replace(Regex("[^0-9]"), "")
             if (cleanCode.length != 6) return@withContext Result.failure(Exception("Paringskoden må bestå av 6 sifre."))
 
@@ -266,7 +327,7 @@ class DesktopAuraCoreRepository(
                 AuraCoreTls.sameOrigin(runCatching { URI(vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()) }.getOrNull() ?: URI("http://invalid.invalid"), URI(cleanUrl))
             }.orEmpty()
             if (!cleanUrl.startsWith("https://", ignoreCase = true) || !AuraCoreTls.validPin(requiredPin)) {
-                return@withContext Result.failure(Exception("AuraCore krever verifisert TLS-pin (HTTPS) for paring."))
+                return@withContext Result.failure(Exception("Kunne ikke verifisere AuraServer HTTPS/TLS-pin på $normalizedInput. Sjekk IP/port (standard 8443) eller Tailscale-tilkobling."))
             }
 
             val identity = ensureDeviceIdentity()
@@ -340,7 +401,7 @@ class DesktopAuraCoreRepository(
             vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "false")
             vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.CONNECTED.name)
             vault.put(AuraCoreTls.KEY_CERT_EPOCH, "0")
-            if (twin != null) {
+            if (normalizedInput.startsWith("http://", ignoreCase = true) && twin != null) {
                 vault.put(AuraCoreTls.KEY_PLAIN_URL, normalizedInput)
             } else {
                 vault.remove(AuraCoreTls.KEY_PLAIN_URL)
@@ -1596,6 +1657,22 @@ class DesktopAuraCoreRepository(
         Result.success(validation.nextEpoch)
     }
 
+    override suspend fun reconnect(): Result<AuraCoreConnectionInfo> = withContext(Dispatchers.IO) {
+        val verifyRes = verifySessionAndEpoch()
+        if (verifyRes.isFailure) {
+            val info = loadSavedInfo().copy(
+                statusMessage = verifyRes.exceptionOrNull()?.message ?: "Kunne ikke koble til AuraServer på nytt",
+            )
+            _connectionInfo.value = info
+            return@withContext Result.failure(verifyRes.exceptionOrNull() ?: IllegalStateException("Reconnect failed"))
+        }
+        refreshTailnet()
+        ensureAuraGuard()
+        val info = loadSavedInfo()
+        _connectionInfo.value = info
+        Result.success(info)
+    }
+
     /** Verifies active session via `/api/v1/link/me` + local certificate epoch/expiry; handles revocation. */
     suspend fun verifySessionAndEpoch(nowUnix: Long = System.currentTimeMillis() / 1000L): Result<no.aura.sdk.SdkConnectionState> =
         withContext(Dispatchers.IO) {
@@ -1938,11 +2015,16 @@ class DesktopAuraCoreRepository(
     private fun normalizeBaseUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isBlank()) return ""
-        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
         val uri = runCatching { URI(withScheme) }.getOrNull()
         val host = uri?.host.orEmpty()
-        return if (uri != null && uri.port == -1 && host.isNotBlank() && !withScheme.startsWith("https://")) {
-            "http://$host:8989"
+        return if (uri != null && uri.port == -1 && host.isNotBlank() && !trimmed.startsWith("http://", ignoreCase = true)) {
+            val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
+            "https://$literal:8443"
         } else {
             withScheme
         }

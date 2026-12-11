@@ -10,9 +10,9 @@ Bygg 106 er pakket og kontrollert lokalt. Installasjon og testing på fysiske en
 
 | Plattform | Pakke | Signering |
 | --- | --- | --- |
-| Android TV / Google TV | [AuraOS TV bygg 107](AuraBox/Smart-Playback-TV-Preview/AuraOS-TV-build107.apk) | Samme sertifikat som tidligere TV Preview. Installert på Google TV Streamer. |
+| Android TV / Google TV | [AuraOS TV bygg 110](AuraBox/Smart-Playback-TV-Preview/AuraOS-TV-build110.apk) | Signert preview. Bygg 110 er installert på Google TV Streamer. |
 | Android mobil | [AuraBox-Mobile.apk](AuraBox/Smart-Playback-TV-Preview/AuraBox-Mobile.apk) | Samme sertifikat som mobil Preview bygg 105 |
-| macOS Apple silicon | [AuraBox-macOS-ARM64.dmg](AuraBox/Smart-Playback-TV-Preview/AuraBox-macOS-ARM64.dmg) | Lokal ad hoc-signering |
+| macOS Apple silicon | [AuraBox macOS ARM64 bygg 110](AuraBox/Smart-Playback-TV-Preview/AuraBox-macOS-ARM64-build110.dmg) | Lokal ad hoc-signering. |
 
 [Kontrollsummer](AuraBox/Smart-Playback-TV-Preview/SHA256SUMS.txt) og [testrapport](AuraBox/Smart-Playback-TV-Preview/TEST_REPORT.md).
 

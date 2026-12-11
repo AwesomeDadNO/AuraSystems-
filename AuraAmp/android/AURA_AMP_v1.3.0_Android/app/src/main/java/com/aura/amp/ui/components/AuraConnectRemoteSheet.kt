@@ -215,10 +215,17 @@ private fun RemotePanel(tv: AuraConnectManager.Device) {
         r?.artist?.ifBlank { null }?.let { Text(it, style = TextStyle(fontSize = 14.sp, color = AuraTextSecondary), maxLines = 1) }
 
         if (duration > 0) {
-            LinearProgressIndicator(
-                progress = { position.toFloat() / duration },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                color = AuraOrangeAccent, trackColor = AuraBorderGlass
+            Slider(
+                value = (position.toFloat() / duration).coerceIn(0f, 1f),
+                onValueChange = { frac ->
+                    AuraConnectManager.seek((frac * duration).toLong())
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = AuraOrangeAccent,
+                    activeTrackColor = AuraOrangeAccent,
+                    inactiveTrackColor = AuraBorderGlass,
+                ),
+                modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(fmt(position), style = TextStyle(fontSize = 11.sp, color = AuraTextSecondary))
@@ -281,19 +288,40 @@ private fun RemotePanel(tv: AuraConnectManager.Device) {
 
         SendPlaylistsSection(tv)
 
-        // The TV's queue
-        val queue = r?.queue.orEmpty()
-        Text(tr("Up next on the TV (%s/%s)", queue.size, AuraConnectManager.TV_QUEUE_LIMIT),
+        // Remote Queue & Playback Transfer
+        val localQueue by AudioPlayerManager.queue.collectAsState()
+        val currentLocalTrack by AudioPlayerManager.currentTrack.collectAsState()
+        val localIdx = localQueue.indexOfFirst { it.id == currentLocalTrack?.id }.coerceAtLeast(0)
+        if (localQueue.isNotEmpty()) {
+            Button(
+                onClick = { AuraConnectManager.castQueue(localQueue, startIndex = localIdx) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = AuraSurfaceVariant),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(tr("Transfer current phone queue to %s", tv.name), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+            }
+        }
+        val queue = r?.queueItems.orEmpty()
+        Text(tr("Up next on %s (%s/%s)", tv.name, queue.size, AuraConnectManager.TV_QUEUE_LIMIT),
             style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary))
         if (queue.isEmpty()) {
-            Text(tr("Play something in AuraAmp — it's sent to the TV."), style = TextStyle(fontSize = 12.sp, color = AuraTextSecondary))
+            Text(tr("Play something in AuraAmp — it's sent to %s.", tv.name), style = TextStyle(fontSize = 12.sp, color = AuraTextSecondary))
         } else {
-            queue.take(20).forEachIndexed { i, (title, artist) ->
+            queue.take(20).forEachIndexed { i, qItem ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${i + 1}", style = TextStyle(fontSize = 12.sp, color = AuraTextSecondary, fontWeight = FontWeight.Bold), modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(title, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (artist.isNotBlank()) Text(artist, style = TextStyle(fontSize = 11.sp, color = AuraTextSecondary), maxLines = 1)
+                        Text(qItem.title, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (qItem.artist.isNotBlank()) Text(qItem.artist, style = TextStyle(fontSize = 11.sp, color = AuraTextSecondary), maxLines = 1)
+                    }
+                    if (i > 0) {
+                        IconButton(onClick = { AuraConnectManager.moveInQueue(i, i - 1) }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = tr("Move up"), tint = AuraTextSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    IconButton(onClick = { AuraConnectManager.removeFromQueue(i) }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("Remove"), tint = AuraTextSecondary, modifier = Modifier.size(16.dp))
                     }
                 }
             }

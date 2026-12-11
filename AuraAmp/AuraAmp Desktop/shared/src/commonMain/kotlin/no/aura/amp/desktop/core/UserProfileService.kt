@@ -36,12 +36,14 @@ data class UserProfile(
 )
 
 data class AuraSyncSnapshot(
+    val enabled: Boolean = true,
     val active: Boolean = false,
     val lastSyncedMs: Long = 0L,
     val likesCount: Int = 0,
     val playlistsCount: Int = 0,
     val followedCount: Int = 0,
-    val statusMessage: String = "Pair AuraCore for automatic AuraSync",
+    val statusMessage: String = "Pair AuraServer or a local device for AuraSync",
+    val errorMessage: String? = null,
 )
 
 interface UserProfileStore {

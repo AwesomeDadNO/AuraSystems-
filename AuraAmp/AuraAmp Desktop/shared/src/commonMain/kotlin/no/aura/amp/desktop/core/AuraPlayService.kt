@@ -103,6 +103,7 @@ interface AuraPlayGateway {
     fun closePairingWindow() = Unit
     fun pushSnapshotToPeers(snapshot: AuraSnapshot) = Unit
     fun syncSnapshotsWithAllPeers() = Unit
+    suspend fun syncSnapshotsWithAllPeersResult(): Result<Int> = Result.success(0)
     suspend fun discoverLocalHandoffApps(): List<InstalledAuraApp> = emptyList()
     suspend fun importFromLocalApp(packageId: String): Result<AuraSnapshot> = Result.failure(UnsupportedOperationException())
     fun castToSpeakerGroup(deviceIds: List<String>, groupId: String, tracks: List<TrackItem>, startIndex: Int = 0) = Unit

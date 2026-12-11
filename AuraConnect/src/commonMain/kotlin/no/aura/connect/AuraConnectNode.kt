@@ -294,6 +294,11 @@ class AuraConnectNode(
         )
     }
 
+    /** Immediately emit an active LAN discovery burst so nearby devices respond right away. */
+    fun triggerDiscoveryScan() {
+        discovery.triggerAnnounce()
+    }
+
     /** Open a one-time 6-digit PIN pairing window so another Aura device can pair with this node. */
     fun startPairingSession(ttlMs: Long = 5 * 60_000L): PairingSession {
         val session = pairingEngine.openPairingSession(ttlMs)

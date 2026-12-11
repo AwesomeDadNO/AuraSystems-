@@ -30,6 +30,7 @@ interface DiscoveryProvider {
 
     suspend fun startAdvertising(device: DeviceInfo, port: Int)
     suspend fun startBrowsing()
+    fun triggerAnnounce() {}
     fun registerManualEndpoint(endpoint: NodeEndpoint, hintName: String = endpoint.host, role: NodeRole = NodeRole.CORE)
     suspend fun stop()
 

@@ -461,6 +461,24 @@ object UserPreferences {
         prefs(context).edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
     }
 
+    // AuraSync toggle & last successful sync timestamp (per-app preference; works P2P or with AuraServer)
+    private const val KEY_AURASYNC_ENABLED = "aurasync_enabled"
+    private const val KEY_AURASYNC_LAST_AT = "aurasync_last_at"
+
+    fun isAuraSyncEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AURASYNC_ENABLED, true)
+
+    fun setAuraSyncEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AURASYNC_ENABLED, enabled).apply()
+    }
+
+    fun getAuraSyncLastAt(context: Context): Long =
+        prefs(context).getLong(KEY_AURASYNC_LAST_AT, 0L)
+
+    fun setAuraSyncLastAt(context: Context, timestampMs: Long) {
+        prefs(context).edit().putLong(KEY_AURASYNC_LAST_AT, timestampMs).apply()
+    }
+
     // AuraMusic Companion (AMC) aliases for full backward compatibility
     fun getAmcServerUrl(context: Context) = getAuraCoreServerUrl(context)
     fun getAmcAccessToken(context: Context) = getAuraCoreAccessToken(context)

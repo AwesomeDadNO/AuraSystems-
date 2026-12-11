@@ -112,12 +112,81 @@ object AuraCoreTls {
     data class Encrypted(val url: String, val pin: String, val serverId: String)
 
     /**
-     * Asks AuraCore (at its plain HTTP address) for its encrypted port and public-key pin.
+     * Inspects an HTTPS AuraServer directly at `https://<host>:<port>/api/v1/link/info` without sending
+     * any credentials. Verifies leaf certificate validity dates AND that its computed SPKI SHA-256
+     * matches both the `/api/v1/link/info` `tls.pin` field and optional [expectedPin].
      */
-    suspend fun encryptedTwin(plainUrl: String): Encrypted? = withContext(Dispatchers.IO) {
-        val clean = plainUrl.trim().trimEnd('/')
-        if (!clean.startsWith("http://")) return@withContext null
+    suspend fun inspectHttpsServer(httpsUrl: String, expectedPin: String? = null): Encrypted? = withContext(Dispatchers.IO) {
+        val clean = httpsUrl.trim().trimEnd('/')
+        if (!clean.startsWith("https://", ignoreCase = true)) return@withContext null
         runCatching {
+            val uri = URI("$clean/api/v1/link/info")
+            var observedLeafPin: String? = null
+            val captureManager = object : X509TrustManager {
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                    val leaf = chain.firstOrNull() ?: throw CertificateException("Missing AuraCore certificate.")
+                    leaf.checkValidity()
+                    val pin = pinOf(leaf)
+                    if (!validPin(pin)) throw CertificateException("Invalid AuraCore certificate key.")
+                    if (expectedPin != null && validPin(expectedPin) && pin != expectedPin) {
+                        throw CertificateException("AuraCore certificate fingerprint mismatch.")
+                    }
+                    observedLeafPin = pin
+                }
+
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                    throw CertificateException("Client certificate validation is unavailable.")
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val sslFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(captureManager), null) }.socketFactory
+            val conn = (uri.toURL().openConnection() as HttpsURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                instanceFollowRedirects = false
+                sslSocketFactory = sslFactory
+                hostnameVerifier = HostnameVerifier { host, session ->
+                    host.equals(uri.host, ignoreCase = true) &&
+                        runCatching {
+                            val cert = session.peerCertificates.firstOrNull() as? X509Certificate ?: return@runCatching false
+                            cert.checkValidity()
+                            pinOf(cert) == observedLeafPin
+                        }.getOrDefault(false)
+                }
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val leafPin = observedLeafPin ?: return@runCatching null
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val tls = json.optJSONObject("tls") ?: return@runCatching null
+                val advertisedPin = tls.optString("pin").takeIf(::validPin) ?: return@runCatching null
+                if (advertisedPin != leafPin) return@runCatching null
+                val serverId = json.optString("server_id")
+                val port = tls.optInt("port").takeIf { it in 1..65535 }
+                    ?: uri.port.takeIf { it in 1..65535 }
+                    ?: 8443
+                val host = uri.host ?: return@runCatching null
+                val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
+                Encrypted("https://$literal:$port", leafPin, serverId)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Resolves an AuraServer's verified HTTPS endpoint and SPKI pin from either HTTPS (`https://...`)
+     * or legacy HTTP (`http://...`, upgrading to HTTPS `/api/v1/link/info`).
+     */
+    suspend fun encryptedTwin(plainUrl: String, expectedPin: String? = null): Encrypted? = withContext(Dispatchers.IO) {
+        val clean = plainUrl.trim().trimEnd('/')
+        if (clean.startsWith("https://", ignoreCase = true)) {
+            return@withContext inspectHttpsServer(clean, expectedPin)
+        }
+        if (!clean.startsWith("http://", ignoreCase = true)) return@withContext null
+        val fromHttp = runCatching {
             val conn = (URI("$clean/api/v1/link/info").toURL().openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4_000
                 readTimeout = 4_000
@@ -129,6 +198,7 @@ object AuraCoreTls {
                 val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 val tls = json.optJSONObject("tls") ?: return@runCatching null
                 val pin = tls.optString("pin").takeIf(::validPin) ?: return@runCatching null
+                if (expectedPin != null && validPin(expectedPin) && pin != expectedPin) return@runCatching null
                 val port = tls.optInt("port").takeIf { it in 1..65535 } ?: return@runCatching null
                 val host = URI(clean).host ?: return@runCatching null
                 val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
@@ -137,6 +207,10 @@ object AuraCoreTls {
                 conn.disconnect()
             }
         }.getOrNull()
+        if (fromHttp != null) return@withContext fromHttp
+        val host = runCatching { URI(clean).host }.getOrNull() ?: return@withContext null
+        val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        inspectHttpsServer("https://$literal:8443", expectedPin)
     }
 
     fun mediaBase(plainUrl: String?, base: String): String =

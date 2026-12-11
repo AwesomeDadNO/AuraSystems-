@@ -13,6 +13,7 @@ data class DiscoveredCoreServer(
     val serverName: String,
     val baseUrl: String,
     val apiVersion: Int = 1,
+    val tlsPin: String = "",
 )
 
 data class AuraMusicEngineStatus(
@@ -104,6 +105,7 @@ interface AuraCoreRepository {
         code: String,
         deviceName: String = "AuraAmp Desktop",
     ): Result<AuraCoreConnectionInfo>
+    suspend fun reconnect(): Result<AuraCoreConnectionInfo> = Result.success(connectionInfo.value)
     suspend fun ensureAuraGuard(): Boolean = false
     suspend fun refreshTailnet(manual: Boolean = false) {}
     suspend fun turnOffTailnet() {}
@@ -128,6 +130,14 @@ interface AuraCoreRepository {
     suspend fun pushSnapshot(snapshot: AuraSnapshot): Boolean = false
     suspend fun pullSnapshot(): AuraSnapshot? = null
     suspend fun reconcileSync(): Result<Unit> = Result.success(Unit)
+    fun setSyncEnabled(enabled: Boolean) = Unit
+    fun recordSyncOutcome(
+        likesCount: Int,
+        playlistsCount: Int,
+        followedCount: Int,
+        statusMessage: String,
+        errorMessage: String? = null,
+    ) = Unit
     suspend fun createSystemBackup(snapshot: AuraSnapshot): Result<String> = Result.failure(UnsupportedOperationException("Not connected"))
     suspend fun observeEvents(onLibraryUpdated: () -> Unit)
     suspend fun unpair()
