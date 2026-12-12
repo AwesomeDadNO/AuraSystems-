@@ -31,6 +31,30 @@ object LocalAudioLoader {
         scanFiles(files)
     }
 
+    /**
+     * Opens a native directory/folder picker to scan an entire folder tree for audio files.
+     */
+    suspend fun pickLocalAudioFolder(): List<TrackItem> = withContext(Dispatchers.IO) {
+        System.setProperty("apple.awt.fileDialogForDirectories", "true")
+        val dialog = FileDialog(null as Frame?, "Velg musikkmappe (AuraLibrary)", FileDialog.LOAD)
+        val dir = try {
+            dialog.isVisible = true
+            val selectedDir = dialog.directory
+            val selectedFile = dialog.file
+            if (selectedFile != null && selectedDir != null) File(selectedDir, selectedFile)
+            else if (selectedDir != null) File(selectedDir)
+            else null
+        } finally {
+            dialog.dispose()
+            System.setProperty("apple.awt.fileDialogForDirectories", "false")
+        }
+        if (dir != null && dir.exists()) {
+            scanFiles(listOf(dir))
+        } else {
+            emptyList()
+        }
+    }
+
     fun scanFiles(inputs: List<File>): List<TrackItem> {
         val audioFiles = inputs.flatMap { file ->
             when {

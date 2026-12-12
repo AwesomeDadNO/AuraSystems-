@@ -42,7 +42,9 @@ import no.aura.amp.desktop.core.LocalAudioLoader
 import no.aura.amp.desktop.theme.AuraColors
 import no.aura.amp.desktop.ui.AuraAmpApp
 
-fun main() = application {
+fun main() {
+    println("AuraSdkBridge: isNativeLoaded=${no.aura.sdk.AuraSdkBridge.isNativeLoaded} protocolVersion=${no.aura.sdk.AuraSdkBridge.protocolVersion()}")
+    application {
     val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
     val isMac = remember { System.getProperty("os.name").startsWith("Mac", ignoreCase = true) }
 
@@ -67,8 +69,8 @@ fun main() = application {
             guardEndpoint = guard,
             tailnet = tailnet,
             guardedHello = DesktopAuraGuardHello.configured(),
-            sharedCoreProfiles = no.aura.connect.pairing.SharedCoreProfileStore(),
-            siblingBroker = broker,
+            sharedCoreProfiles = no.aura.amp.desktop.core.DesktopSharedCoreProfileAdapter(no.aura.connect.pairing.SharedCoreProfileStore()),
+            siblingBroker = no.aura.amp.desktop.core.DesktopCoreBrokerAdapter(broker),
         )
     }
     LaunchedEffect(auraCore) {
@@ -199,6 +201,7 @@ fun main() = application {
                 spotifyImport = spotifyImport,
                 lyricsFetcher = lyricsFetcher,
                 onPickLocalAudioFiles = LocalAudioLoader::pickLocalAudioFiles,
+                onPickLocalAudioFolder = LocalAudioLoader::pickLocalAudioFolder,
                 onPickProfilePhotoBase64 = no.aura.amp.desktop.core.DesktopProfilePhotoPicker::pickProfilePhotoBase64,
                 onOpenExternalUrl = { url ->
                     runCatching {
@@ -223,6 +226,7 @@ fun main() = application {
                 )
             }
         }
+    }
     }
 }
 

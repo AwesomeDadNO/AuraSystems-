@@ -1,5 +1,5 @@
 def repo = project.file(project.findProperty('auraRepoPath'))
-def goModule = new File(repo, 'AuraCompanion/AuraCore')
+def goModule = [new File(repo, 'AuraCompanion/AuraCore'), new File(repo, 'AuraServer/tsnet-helper'), new File(repo, 'AuraServer/Aura/AuraCore-go')].find { new File(it, 'go.mod').isFile() } ?: new File(repo, 'AuraServer/tsnet-helper')
 def source = new File(repo, 'AuraBox/desktop/packaging/tailscale/main.go')
 def androidSupport = new File(repo, 'AuraBox/desktop/packaging/tailscale/android_support.go')
 def go = ['/opt/homebrew/bin/go', '/usr/local/go/bin/go', '/usr/local/bin/go'].find { new File(it).canExecute() } ?: 'go'
@@ -17,16 +17,54 @@ def build = { name, os, arch, output, extra ->
         commandLine([go, 'build', '-mod=readonly', '-trimpath', '-ldflags=-s -w', '-o', output.absolutePath] + files)
     }
 }
+def rustSdkDir = new File(repo, 'AuraServer/crates/aura-sdk')
+def cargoBin = [new File(System.getProperty('user.home'), '.cargo/bin/cargo').absolutePath, '/opt/homebrew/bin/cargo', '/usr/local/bin/cargo'].find { new File(it).canExecute() } ?: 'cargo'
 if (plugins.hasPlugin('com.android.application')) {
     def output = layout.buildDirectory.dir('tailscale-jni').get().asFile
     android.sourceSets.main.jniLibs.srcDir(output)
     def a64 = build('buildAuraAmpTailnetArm64', 'android', 'arm64', new File(output, 'arm64-v8a/libauraamptailscale.so'), [:])
     def a32 = build('buildAuraAmpTailnetArm32', 'linux', 'arm', new File(output, 'armeabi-v7a/libauraamptailscale.so'), [GOARM: '7'])
     tasks.named('preBuild').configure { dependsOn(a64, a32) }
+    def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+    def os = osName.startsWith('mac') ? 'darwin' : osName.startsWith('windows') ? 'windows' : 'linux'
+    def sdkLibName = os == 'darwin' ? 'libaura_sdk.dylib' : os == 'windows' ? 'aura_sdk.dll' : 'libaura_sdk.so'
+    def sdkHostOutFile = layout.buildDirectory.file("aura-sdk/${sdkLibName}").get().asFile
+    def buildSdkHost = tasks.register('buildAuraSdkHost', Exec) {
+        workingDir rustSdkDir
+        inputs.files(fileTree(rustSdkDir) { include('Cargo.toml', 'src/**/*.rs') })
+        outputs.file(sdkHostOutFile)
+        commandLine([cargoBin, 'build', '--release'])
+        doLast {
+            sdkHostOutFile.parentFile.mkdirs()
+            def builtLib = new File(repo, "AuraServer/target/release/${sdkLibName}")
+            if (builtLib.isFile()) {
+                java.nio.file.Files.copy(builtLib.toPath(), sdkHostOutFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
+    tasks.withType(Test).configureEach {
+        dependsOn(buildSdkHost)
+        systemProperty('aura.sdk.lib.dir', sdkHostOutFile.parentFile.absolutePath)
+    }
 } else {
     def arch = System.getProperty('os.arch') == 'aarch64' ? 'arm64' : 'amd64'
     def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
     def os = osName.startsWith('mac') ? 'darwin' : osName.startsWith('windows') ? 'windows' : 'linux'
     def name = os == 'windows' ? 'auraamp-tailscale.exe' : 'auraamp-tailscale'
     build('buildAuraAmpTailnetDesktop', os, arch, layout.buildDirectory.file("tailscale/${name}").get().asFile, [:])
+    def sdkLibName = os == 'darwin' ? 'libaura_sdk.dylib' : os == 'windows' ? 'aura_sdk.dll' : 'libaura_sdk.so'
+    def sdkOutFile = layout.buildDirectory.file("aura-sdk/${sdkLibName}").get().asFile
+    tasks.register('buildAuraSdkDesktop', Exec) {
+        workingDir rustSdkDir
+        inputs.files(fileTree(rustSdkDir) { include('Cargo.toml', 'src/**/*.rs') })
+        outputs.file(sdkOutFile)
+        commandLine([cargoBin, 'build', '--release'])
+        doLast {
+            sdkOutFile.parentFile.mkdirs()
+            def builtLib = new File(repo, "AuraServer/target/release/${sdkLibName}")
+            if (builtLib.isFile()) {
+                java.nio.file.Files.copy(builtLib.toPath(), sdkOutFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
 }

@@ -123,8 +123,18 @@ class DesktopPlaylistStore(
         saveToDisk(_playlists.value)
     }
 
+    @Synchronized
+    override fun removePlaylistsById(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val next = _playlists.value.filterNot { it.id in ids }
+        if (next.size != _playlists.value.size) {
+            _playlists.value = next
+            saveToDisk(next)
+        }
+    }
+
     private fun loadFromDisk(): List<UserPlaylist> {
-        if (!file.isFile) return defaultSamplePlaylists()
+        if (!file.isFile) return emptyList()
         return runCatching {
             val arr = JSONArray(file.readText(Charsets.UTF_8))
             val out = mutableListOf<UserPlaylist>()
@@ -165,8 +175,8 @@ class DesktopPlaylistStore(
                 }
                 out.add(UserPlaylist(id = id, name = name, description = desc, tracks = tracks))
             }
-            if (out.isEmpty()) defaultSamplePlaylists() else out
-        }.getOrElse { defaultSamplePlaylists() }
+            out
+        }.getOrElse { emptyList() }
     }
 
     private fun saveToDisk(list: List<UserPlaylist>) {

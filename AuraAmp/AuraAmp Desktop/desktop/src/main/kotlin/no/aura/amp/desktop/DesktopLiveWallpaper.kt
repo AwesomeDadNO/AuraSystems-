@@ -18,7 +18,10 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
+import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.player.base.MediaPlayer
+import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
+import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
 import uk.co.caprica.vlcj.player.embedded.videosurface.CallbackVideoSurface
 import uk.co.caprica.vlcj.player.embedded.videosurface.VideoSurfaceAdapters
 import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormat
@@ -27,6 +30,12 @@ import uk.co.caprica.vlcj.player.embedded.videosurface.callback.RenderCallback
 import uk.co.caprica.vlcj.player.embedded.videosurface.callback.format.RV32BufferFormat
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.SwingUtilities
 
 /**
  * Pure-Compose muted, seamlessly looping MP4 live wallpaper renderer powered by libVLC's
@@ -41,20 +50,69 @@ fun DesktopLiveWallpaper(
     var currentFrame by remember(assetPath) { mutableStateOf<ImageBitmap?>(null) }
 
     DisposableEffect(assetPath) {
-        val videoFile = extractBundledWallpaper(assetPath)
-        val factory = VlcRuntime.videoFactory
-        if (videoFile == null || factory == null) {
-            return@DisposableEffect onDispose {}
+        val engine = DesktopLiveWallpaperEngine(
+            assetPath = assetPath,
+            onFrame = { bmp -> currentFrame = bmp },
+        )
+        engine.start()
+        onDispose {
+            engine.dispose()
+            currentFrame = null
         }
+    }
 
-        val targetW = 1280
-        val targetH = 720
-        val rowBytes = targetW * 4
-        val frameBytes = ByteArray(rowBytes * targetH)
-        val imageInfo = ImageInfo(targetW, targetH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+    currentFrame?.let { bmp ->
+        Image(
+            bitmap = bmp,
+            contentDescription = wallpaper.label,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.fillMaxSize(),
+        )
+    }
+}
 
-        val player = runCatching { factory.mediaPlayers().newEmbeddedMediaPlayer() }.getOrNull()
-            ?: return@DisposableEffect onDispose {}
+/**
+ * Isolated lifecycle controller for muted, looping MP4 wallpaper decoding via libVLC [CallbackVideoSurface].
+ * Always duplicates and clears the shared vlcj [ByteBuffer] before reading so subsequent frames never drop.
+ */
+internal class DesktopLiveWallpaperEngine(
+    private val assetPath: String,
+    private val targetW: Int = 1280,
+    private val targetH: Int = 720,
+    private val factoryProvider: () -> MediaPlayerFactory? = { VlcRuntime.videoFactory },
+    private val onFrame: (ImageBitmap) -> Unit = {},
+    private val onRawFrame: ((ByteArray, Long) -> Unit)? = null,
+) {
+    private val disposed = AtomicBoolean(false)
+    private val framePending = AtomicBoolean(false)
+    private val renderedFrames = AtomicLong(0L)
+    private val bufferLock = Any()
+
+    private val rowBytes = targetW * 4
+    private val byteCount = rowBytes * targetH
+    private val stagingBytes = ByteArray(byteCount)
+    private val drawBytes = ByteArray(byteCount)
+    private val imageInfo = ImageInfo(targetW, targetH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+
+    @Volatile
+    private var mediaPlayer: EmbeddedMediaPlayer? = null
+
+    @Volatile
+    private var resolvedFile: File? = null
+
+    val frameCount: Long
+        get() = renderedFrames.get()
+
+    val isDisposed: Boolean
+        get() = disposed.get()
+
+    fun start(): Boolean {
+        if (disposed.get()) return false
+        val videoFile = extractBundledWallpaper(assetPath) ?: return false
+        resolvedFile = videoFile
+        val factory = factoryProvider() ?: return false
+        val player = runCatching { factory.mediaPlayers().newEmbeddedMediaPlayer() }.getOrNull() ?: return false
+        mediaPlayer = player
 
         val surface = CallbackVideoSurface(
             object : BufferFormatCallbackAdapter() {
@@ -71,12 +129,37 @@ fun DesktopLiveWallpaper(
                     displayWidth: Int,
                     displayHeight: Int,
                 ) {
+                    if (disposed.get()) return
                     val buf = nativeBuffers.firstOrNull() ?: return
-                    if (buf.remaining() < frameBytes.size) return
-                    buf.get(frameBytes, 0, frameBytes.size)
-                    runCatching {
-                        val skia = SkiaImage.makeRaster(imageInfo, frameBytes, rowBytes)
-                        currentFrame = skia.toComposeImageBitmap()
+                    // vlcj reuses the same direct ByteBuffer across frames without resetting position.
+                    val view = buf.duplicate()
+                    view.clear()
+                    if (view.remaining() < byteCount) return
+
+                    synchronized(bufferLock) {
+                        if (disposed.get()) return
+                        view.get(stagingBytes, 0, byteCount)
+                    }
+                    val seq = renderedFrames.incrementAndGet()
+                    onRawFrame?.let { listener ->
+                        val copy = synchronized(bufferLock) { stagingBytes.copyOf() }
+                        listener(copy, seq)
+                    }
+
+                    if (framePending.compareAndSet(false, true)) {
+                        SwingUtilities.invokeLater {
+                            framePending.set(false)
+                            if (disposed.get()) return@invokeLater
+                            synchronized(bufferLock) {
+                                if (disposed.get()) return@invokeLater
+                                System.arraycopy(stagingBytes, 0, drawBytes, 0, byteCount)
+                            }
+                            runCatching {
+                                SkiaImage.makeRaster(imageInfo, drawBytes, rowBytes).use { skia ->
+                                    onFrame(skia.toComposeImageBitmap())
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -84,43 +167,75 @@ fun DesktopLiveWallpaper(
             VideoSurfaceAdapters.getVideoSurfaceAdapter(),
         )
 
-        runCatching {
+        player.events().addMediaPlayerEventListener(
+            object : MediaPlayerEventAdapter() {
+                override fun finished(mediaPlayer: MediaPlayer) {
+                    if (disposed.get()) return
+                    val f = resolvedFile ?: return
+                    lifecycleExecutor.execute {
+                        if (!disposed.get() && f.isFile) {
+                            runCatching {
+                                mediaPlayer.media().play(
+                                    f.absolutePath,
+                                    ":no-audio",
+                                    ":input-repeat=65535",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
+        return runCatching {
             player.videoSurface().set(surface)
             player.controls().repeat = true
+            runCatching { player.audio().isMute = true }
             player.media().play(
                 videoFile.absolutePath,
                 ":no-audio",
                 ":input-repeat=65535",
             )
-        }
-
-        onDispose {
-            runCatching { player.controls().stop() }
-            runCatching { player.release() }
+            true
+        }.getOrElse {
+            dispose()
+            false
         }
     }
 
-    currentFrame?.let { bmp ->
-        Image(
-            bitmap = bmp,
-            contentDescription = wallpaper.label,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.fillMaxSize(),
-        )
+    fun dispose() {
+        if (!disposed.compareAndSet(false, true)) return
+        val player = mediaPlayer
+        mediaPlayer = null
+        if (player != null) {
+            lifecycleExecutor.execute {
+                runCatching { player.controls().stop() }
+                runCatching { player.release() }
+            }
+        }
+    }
+
+    companion object {
+        private val lifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "auraamp-wallpaper-vlc").apply { isDaemon = true }
+        }
     }
 }
 
-private fun extractBundledWallpaper(assetPath: String): File? {
+internal fun extractBundledWallpaper(assetPath: String): File? {
     val fileName = assetPath.substringAfterLast('/')
+    if (fileName.isBlank()) return null
     val cacheDir = File(DesktopStorage.dataDir, "wallpapers").apply { mkdirs() }
     val target = File(cacheDir, fileName)
     if (target.isFile && target.length() > 10_000L) return target
     val stream = DesktopLiveWallpaperResourceAnchor::class.java.classLoader.getResourceAsStream(assetPath)
         ?: return null
     return runCatching {
+        val staged = File(cacheDir, "$fileName.tmp")
         stream.use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
+            staged.outputStream().use { output -> input.copyTo(output) }
         }
+        Files.move(staged.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         target
     }.getOrNull()
 }

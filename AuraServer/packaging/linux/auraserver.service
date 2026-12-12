@@ -1,0 +1,22 @@
+[Unit]
+Description=AuraServer Local-First Media, AuraConnect, SmartHub & Jarvis Core
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aura
+Group=aura
+ExecStart=/usr/local/bin/aura-core
+Restart=on-failure
+RestartSec=5
+Environment="AURA_BIND_ADDR=0.0.0.0:8443"
+Environment="AURA_DATA_DIR=/var/lib/auraserver"
+Environment="RUST_LOG=info"
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/auraserver
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+{
+  "state_report": {
+    "playbackDeviceId": "tv-livingroom",
+    "mediaId": "track-42",
+    "title": "Granite",
+    "artist": "Sleep Token",
+    "album": "Take Me Back to Eden",
+    "mediaType": "audio",
+    "positionMs": 42000,
+    "durationMs": 225000
+  },
+  "remote_command": {
+    "target_device_id": "tv-livingroom",
+    "action": "PLAY_TARGET",
+    "payload": {
+      "media_id": "track-42",
+      "start_position_ms": 0
+    },
+    "command_id": "cmd-01",
+    "expected_queue_revision": 1
+  }
+}

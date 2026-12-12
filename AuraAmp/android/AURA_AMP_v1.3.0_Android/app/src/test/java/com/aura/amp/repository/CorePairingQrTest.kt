@@ -9,7 +9,32 @@ import java.util.Base64
 class CorePairingQrTest {
 
     @Test
-    fun parseValidPairingQr() {
+    fun parseValidAuraConnectPairingQr() {
+        val now = 1000000L
+        val pin = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        val json = """{
+            "protocol": "auraconnect",
+            "version": 1,
+            "server_id": "srv_auraconnect_99",
+            "server": "Home AuraServer",
+            "address": "https://192.168.1.100:8443",
+            "host": "192.168.1.100",
+            "port": 8443,
+            "pin": "$pin",
+            "code": "654321",
+            "uri": "auraconnect://pair?host=192.168.1.100&port=8443&pin=654321&server_id=srv_auraconnect_99"
+        }"""
+
+        val qr = parsePairingQr(json, now)
+        assertNotNull(qr)
+        assertEquals("https://192.168.1.100:8443", qr!!.address)
+        assertEquals("srv_auraconnect_99", qr.serverId)
+        assertEquals(pin, qr.pin)
+        assertEquals("654321", qr.code)
+    }
+
+    @Test
+    fun parseValidLegacyPairingQr() {
         val now = 1000000L
         val pin = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
         val json = """{

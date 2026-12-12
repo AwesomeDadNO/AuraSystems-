@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import no.aura.amp.desktop.core.AuraCoreConnectionInfo
 import no.aura.amp.desktop.core.AuraPlayDevice
+import no.aura.amp.desktop.core.AuraSyncSnapshot
 import no.aura.amp.desktop.core.DiscoveredCoreServer
 import no.aura.amp.desktop.core.EclipseStatus
 import no.aura.amp.desktop.core.MediaServerKind
@@ -90,6 +91,14 @@ import no.aura.amp.desktop.ui.components.ScreensaverWallpaper
 import no.aura.amp.desktop.ui.components.auraTvFocusable
 import no.aura.connect.handoff.InstalledAuraApp
 import no.aura.connect.model.AuraLanguage
+
+data class ServerExtraActions(
+    val onReconnectCore: () -> Unit = {},
+    val onToggleAuraSync: (Boolean) -> Unit = {},
+    val onConnectPairedDevice: (AuraPlayDevice) -> Unit = {},
+)
+
+val LocalServerExtraActions = androidx.compose.runtime.staticCompositionLocalOf { ServerExtraActions() }
 
 /**
  * Clean, streamlined Settings screen for AuraAmp Desktop & Android TV:
@@ -116,6 +125,7 @@ fun ServerDeviceScreen(
     onActivateAuraGuard: (Boolean) -> Unit = {},
     onTailnetAction: (Boolean) -> Unit = {},
     onPairCore: (baseUrl: String, code: String) -> Unit = { _, _ -> },
+    syncSnapshot: AuraSyncSnapshot = AuraSyncSnapshot(),
     onSyncCore: () -> Unit = {},
     onUnpairCore: () -> Unit = {},
     isAdmin: Boolean = true,
@@ -171,6 +181,7 @@ fun ServerDeviceScreen(
     onSelectScreensaverWallpaper: (String) -> Unit = {},
     onLaunchScreensaver: () -> Unit = {},
     onOpenLocalFiles: () -> Unit = {},
+    onOpenLocalFolder: () -> Unit = {},
     onTextInputFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -178,13 +189,16 @@ fun ServerDeviceScreen(
         mutableStateOf(
             auraCoreInfo.plainUrl.ifBlank {
                 auraCoreInfo.baseUrl.ifBlank {
-                    discoveredCoreServers.firstOrNull()?.baseUrl ?: "http://192.168.10.239:8989"
+                    discoveredCoreServers.firstOrNull()?.baseUrl.orEmpty()
                 }
             }
         )
     }
     var pairingCodeInput by remember { mutableStateOf("") }
+    var localDeviceUrlInput by remember { mutableStateOf("") }
+    var localDeviceCodeInput by remember { mutableStateOf("") }
     var showPairPanel by remember { mutableStateOf(false) }
+    val serverExtra = LocalServerExtraActions.current
     var arlInput by remember { mutableStateOf("") }
 
     var selectedMediaTab by remember { mutableStateOf(MediaServerKind.PLEX) }
@@ -419,11 +433,29 @@ fun ServerDeviceScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (!auraCoreInfo.connected) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "AuraServer (LAN / Tailscale)",
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                SecondaryActionChip(
+                                    label = if (isBusyCore) t("Searching…") else t("Scan Network"),
+                                    icon = Icons.Rounded.Refresh,
+                                    isTvMode = isTvMode,
+                                    onClick = onDiscoverCore,
+                                )
+                            }
                             if (discoveredCoreServers.isNotEmpty()) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     discoveredCoreServers.forEach { srv ->
                                         SecondaryActionChip(
-                                            label = "${srv.serverName} (${srv.baseUrl.removePrefix("http://")})",
+                                            label = "${srv.serverName} (${srv.baseUrl.removePrefix("https://").removePrefix("http://")})",
                                             icon = Icons.Rounded.Dns,
                                             isTvMode = isTvMode,
                                             onClick = { serverUrlInput = srv.baseUrl },
@@ -439,7 +471,7 @@ fun ServerDeviceScreen(
                                 CompactField(
                                     value = serverUrlInput,
                                     onValueChange = { serverUrlInput = it },
-                                    placeholder = "AuraCore or Device IP:port",
+                                    placeholder = "https://192.168.10.248:8443 or Tailscale",
                                     onFocusChanged = onTextInputFocusChanged,
                                     isTvMode = isTvMode,
                                     modifier = Modifier.weight(0.54f).focusProperties { left = railFocusRequester },
@@ -453,17 +485,31 @@ fun ServerDeviceScreen(
                                     modifier = Modifier.weight(0.24f),
                                 )
                                 AccentChipButton(
-                                    label = if (isBusyCore) t("Syncing…") else t("Pair AuraCore"),
+                                    label = if (isBusyCore) t("Connecting…") else t("Pair AuraServer"),
                                     isTvMode = isTvMode,
-                                    onClick = {
-                                        if (serverUrlInput.contains(":47131") || serverUrlInput.contains(":47133")) {
-                                            onPairManualAuraPlay(serverUrlInput, pairingCodeInput)
-                                        } else {
-                                            onPairCore(serverUrlInput, pairingCodeInput)
-                                        }
-                                    },
+                                    onClick = { onPairCore(serverUrlInput, pairingCodeInput) },
                                 )
                             }
+                        }
+
+                        // Direct Local Devices (AuraConnect P2P — works with or without AuraServer)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Direkte lokale enheter (AuraConnect)",
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            SecondaryActionChip(
+                                label = t("Scan Local Devices"),
+                                icon = Icons.Rounded.Refresh,
+                                isTvMode = isTvMode,
+                                onClick = onScanAuraPlay,
+                            )
                         }
 
                         // This device's one-time pairing code (for pairing a phone/remote/TV TO this device once)
@@ -504,6 +550,37 @@ fun ServerDeviceScreen(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CompactField(
+                                value = localDeviceUrlInput,
+                                onValueChange = { localDeviceUrlInput = it },
+                                placeholder = "Enhet IP:47131 eller Tailscale",
+                                onFocusChanged = onTextInputFocusChanged,
+                                isTvMode = isTvMode,
+                                modifier = Modifier.weight(0.54f),
+                            )
+                            CompactField(
+                                value = localDeviceCodeInput,
+                                onValueChange = { localDeviceCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                placeholder = t("6-digit code"),
+                                onFocusChanged = onTextInputFocusChanged,
+                                isTvMode = isTvMode,
+                                modifier = Modifier.weight(0.24f),
+                            )
+                            AccentChipButton(
+                                label = t("Pair Device"),
+                                isTvMode = isTvMode,
+                                onClick = {
+                                    val codeToUse = localDeviceCodeInput.ifBlank { pairingCodeInput }
+                                    onPairManualAuraPlay(localDeviceUrlInput, codeToUse)
+                                },
+                            )
+                        }
+
                         val unpaired = discoveredAuraPlay.filter { !it.isPaired }
                         if (unpaired.isNotEmpty()) {
                             unpaired.forEach { dev ->
@@ -512,12 +589,12 @@ fun ServerDeviceScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("${dev.name} (${dev.host})", color = Color.White, fontSize = 13.sp)
+                                    Text("${dev.name} (${dev.host}:${dev.port})", color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
                                     SecondaryActionChip(
                                         label = t("Pair Device"),
                                         icon = Icons.Rounded.Devices,
                                         isTvMode = isTvMode,
-                                        onClick = { onPairAuraPlay(dev, pairingCodeInput) },
+                                        onClick = { onPairAuraPlay(dev, localDeviceCodeInput.ifBlank { pairingCodeInput }) },
                                     )
                                 }
                             }
@@ -565,7 +642,10 @@ fun ServerDeviceScreen(
                                     )
                                 }
                             }
-                            SecondaryActionChip(label = t("Unpair"), isTvMode = isTvMode, onClick = onUnpairCore)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryActionChip(label = t("Reconnect"), isTvMode = isTvMode, onClick = serverExtra.onReconnectCore)
+                                SecondaryActionChip(label = t("Unpair"), isTvMode = isTvMode, onClick = onUnpairCore)
+                            }
                         }
 
                         Row(
@@ -640,12 +720,72 @@ fun ServerDeviceScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(peer.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${peer.host}:${peer.port}  •  ${t("Paired")}", color = AuraColors.TextSecondary, fontSize = 11.5.sp)
+                                val statusTag = if (peer.isConnected) t("Connected") else t("Paired")
+                                Text("${peer.host}:${peer.port}  •  $statusTag", color = if (peer.isConnected) AuraColors.Accent else AuraColors.TextSecondary, fontSize = 11.5.sp)
                             }
-                            SecondaryActionChip(
-                                label = t("Unpair"),
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SecondaryActionChip(
+                                    label = t("Connect / Remote"),
+                                    icon = Icons.Rounded.CastConnected,
+                                    isTvMode = isTvMode,
+                                    onClick = { serverExtra.onConnectPairedDevice(peer) },
+                                )
+                                SecondaryActionChip(
+                                    label = t("Sync"),
+                                    icon = Icons.Rounded.Sync,
+                                    isTvMode = isTvMode,
+                                    onClick = { onTransferFromDevice(peer) },
+                                )
+                                SecondaryActionChip(
+                                    label = t("Unpair"),
+                                    isTvMode = isTvMode,
+                                    onClick = { onForgetPairedDevice(peer.deviceId) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // AuraSync Controls (Works with AuraServer and/or direct P2P devices)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.04f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "AuraSync (${if (syncSnapshot.enabled) t("Active") else t("Disabled")})",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val peersCount = pairedAuraPlayDevices.size + if (auraCoreInfo.connected) 1 else 0
+                        val ageText = if (syncSnapshot.lastSyncedMs > 0L) {
+                            val sec = ((no.aura.connect.util.currentTimeMillis() - syncSnapshot.lastSyncedMs) / 1000L).coerceAtLeast(0L)
+                            if (sec < 60L) "nå nettopp" else "${sec / 60L} min siden"
+                        } else {
+                            "ikke synkronisert ennå"
+                        }
+                        Text(
+                            text = "Mål: $peersCount • Sist: $ageText • ${syncSnapshot.statusMessage}",
+                            color = if (syncSnapshot.errorMessage != null) Color(0xFFE57373) else AuraColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.Switch(
+                            checked = syncSnapshot.enabled,
+                            onCheckedChange = serverExtra.onToggleAuraSync,
+                        )
+                        if (syncSnapshot.enabled && (auraCoreInfo.connected || pairedAuraPlayDevices.isNotEmpty())) {
+                            AccentChipButton(
+                                label = if (isBusyCore) t("Syncing…") else t("Sync Now"),
                                 isTvMode = isTvMode,
-                                onClick = { onForgetPairedDevice(peer.deviceId) },
+                                onClick = onSyncCore,
                             )
                         }
                     }
@@ -1177,7 +1317,10 @@ fun ServerDeviceScreen(
                             fontSize = 12.5.sp,
                         )
                     }
-                    AccentChipButton(label = t("Open Audio Files"), isTvMode = false, onClick = onOpenLocalFiles)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccentChipButton(label = t("Add Files"), isTvMode = false, onClick = onOpenLocalFiles)
+                        AccentChipButton(label = t("Add Folder"), isTvMode = false, onClick = onOpenLocalFolder)
+                    }
                 }
             }
         }

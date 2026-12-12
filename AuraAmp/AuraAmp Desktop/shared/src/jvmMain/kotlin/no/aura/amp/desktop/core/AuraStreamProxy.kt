@@ -221,8 +221,9 @@ object AuraStreamProxy {
                 append("Connection: close\r\n\r\n")
             }
             out.write(headers.toByteArray(Charsets.US_ASCII))
-            if (method == "GET" && code in 200..299) {
-                conn.inputStream.use { input ->
+            if (method == "GET") {
+                val stream = if (code in 200..299) runCatching { conn.inputStream }.getOrNull() else runCatching { conn.errorStream }.getOrNull()
+                stream?.use { input ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)

@@ -77,10 +77,12 @@ object FollowManager {
      * kept (and returned, to be sent up); one AuraCore had before but no longer has was unfollowed on another device.
      */
     fun mergeRemote(context: Context, remote: List<FollowedArtist>, profileId: String = UserPreferences.getAuraCoreProfileId(context)): List<FollowedArtist> {
+        val unfollowedKeys = AuraSyncStore.unfollowedKeys(context, profileId)
+        val filteredRemote = remote.filterNot { it.name.trim().lowercase() in unfollowedKeys }
         val known = syncedIds(context, profileId)
-        val remoteIds = remote.map(::syncId).toSet()
-        val localOnly = _followedArtists.value.filter { syncId(it) !in remoteIds && syncId(it) !in known }
-        val merged = localOnly + remote.map { r -> _followedArtists.value.firstOrNull { syncId(it) == syncId(r) }?.let { l ->
+        val remoteIds = filteredRemote.map(::syncId).toSet()
+        val localOnly = _followedArtists.value.filter { syncId(it) !in remoteIds && syncId(it) !in known && it.name.trim().lowercase() !in unfollowedKeys }
+        val merged = localOnly + filteredRemote.map { r -> _followedArtists.value.firstOrNull { syncId(it) == syncId(r) }?.let { l ->
             l.copy(cover = r.cover.ifBlank { l.cover }) } ?: r }
         _followedArtists.value = merged
         save(context, merged)

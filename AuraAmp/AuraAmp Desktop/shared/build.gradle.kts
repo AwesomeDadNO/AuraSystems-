@@ -42,6 +42,7 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies {
                 compileOnly("org.json:json:20250517")
+                compileOnly("net.java.dev.jna:jna:5.15.0")
             }
         }
 
@@ -50,7 +51,8 @@ kotlin {
             dependencies {
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
                 implementation("io.ktor:ktor-client-java:3.6.1")
-                implementation("org.json:json:20250517")
+                api("org.json:json:20250517")
+                api("net.java.dev.jna:jna:5.15.0")
             }
         }
 
@@ -60,6 +62,7 @@ kotlin {
                 implementation("io.ktor:ktor-client-okhttp:3.6.1")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
                 implementation("androidx.activity:activity-compose:1.13.0")
+                api("net.java.dev.jna:jna:5.15.0@aar")
             }
         }
 

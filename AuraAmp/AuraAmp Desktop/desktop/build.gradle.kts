@@ -31,6 +31,7 @@ dependencies {
     windowsRuntime(compose.desktop.windows_x64)
     testImplementation(kotlin("test"))
     testImplementation(compose.desktop.currentOs)
+    testImplementation("org.json:json:20250517")
 }
 
 val packagingJdk = providers.gradleProperty("aura.packagingJdk").orNull
@@ -109,13 +110,14 @@ val stagedAppResources = tasks.register<Sync>("stageAppResources") {
         dependsOn(winGuardTransport, winGuardKeys)
         from(winGuardFolder) { into("windows-x64") }
     }
-    dependsOn("buildAuraAmpTailnetDesktop")
+    dependsOn("buildAuraAmpTailnetDesktop", "buildAuraSdkDesktop")
     val platformFolder = when {
         onMac -> "macos-$macArch"
         System.getProperty("os.name").startsWith("Windows", true) -> "windows-x64"
         else -> "linux-" + if (System.getProperty("os.arch") == "aarch64") "arm64" else "x64"
     }
     from(layout.buildDirectory.dir("tailscale")) { into(platformFolder) }
+    from(layout.buildDirectory.dir("aura-sdk")) { into(platformFolder) }
     into(layout.buildDirectory.dir("aura-app-resources"))
 }
 
@@ -128,7 +130,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "AuraAmp Desktop"
             appResourcesRootDir.set(layout.dir(stagedAppResources.map { it.destinationDir }))
-            packageVersion = "1.0.8"
+            packageVersion = "1.0.11"
             description = "AuraAmp – Hi-Res Desktop & TV Music Player"
             vendor = "AuraSystems"
             modules("java.net.http", "java.prefs", "jdk.unsupported")
@@ -160,6 +162,14 @@ tasks.withType<JavaExec>().configureEach {
             )
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn("buildAuraSdkDesktop")
+    systemProperty(
+        "aura.sdk.lib.dir",
+        layout.buildDirectory.dir("aura-sdk").get().asFile.absolutePath,
+    )
 }
 
 // Off-screen visual verification task (renders Artist Showcase, RemotePlay, Search, Lyrics, Server PNGs).

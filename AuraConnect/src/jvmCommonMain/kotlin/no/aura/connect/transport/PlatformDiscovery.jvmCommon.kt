@@ -49,6 +49,43 @@ class JvmDiscoveryProvider : DiscoveryProvider {
     private var localDeviceId: String? = null
     private var advertiseJob: Job? = null
     private var browseJob: Job? = null
+    @Volatile private var lastPayload: ByteArray? = null
+
+    private fun collectBroadcastTargets(): List<InetAddress> = buildList {
+        runCatching { InetAddress.getByName(DiscoveryProvider.MDNS_MULTICAST_GROUP) }.getOrNull()?.let(::add)
+        runCatching {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().forEach { ni ->
+                if (ni.isUp && !ni.isLoopback) {
+                    ni.interfaceAddresses.forEach { ia ->
+                        val bcast = ia.broadcast
+                        if (bcast is Inet4Address) add(bcast)
+                    }
+                }
+            }
+        }
+        runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()?.let(::add)
+    }.distinctBy { it.hostAddress }
+
+    private fun sendAnnounceBurst(payload: ByteArray) {
+        val targets = collectBroadcastTargets()
+        runCatching {
+            DatagramSocket().use { sock ->
+                sock.broadcast = true
+                for (target in targets) {
+                    runCatching {
+                        sock.send(DatagramPacket(payload, payload.size, target, DiscoveryProvider.LAN_ANNOUNCE_PORT))
+                    }
+                }
+            }
+        }
+    }
+
+    override fun triggerAnnounce() {
+        val payload = lastPayload ?: return
+        scope.launch {
+            sendAnnounceBurst(payload)
+        }
+    }
 
     override suspend fun startAdvertising(device: DeviceInfo, port: Int) {
         localDeviceId = device.id
@@ -64,22 +101,10 @@ class JvmDiscoveryProvider : DiscoveryProvider {
                     capabilities = device.capabilities,
                 )
             ).encodeToByteArray()
-
-            val group = runCatching { InetAddress.getByName(DiscoveryProvider.MDNS_MULTICAST_GROUP) }.getOrNull()
-            val broadcast = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
+            lastPayload = payload
 
             while (isActive) {
-                runCatching {
-                    DatagramSocket().use { sock ->
-                        sock.broadcast = true
-                        if (group != null) {
-                            sock.send(DatagramPacket(payload, payload.size, group, DiscoveryProvider.LAN_ANNOUNCE_PORT))
-                        }
-                        if (broadcast != null) {
-                            sock.send(DatagramPacket(payload, payload.size, broadcast, DiscoveryProvider.LAN_ANNOUNCE_PORT))
-                        }
-                    }
-                }
+                sendAnnounceBurst(payload)
                 delay(3_000L)
             }
         }
@@ -139,8 +164,27 @@ class JvmDiscoveryProvider : DiscoveryProvider {
                             capabilities = beacon.capabilities,
                         )
                         synchronized(found) {
+                            val isNew = !found.containsKey(node.deviceId)
                             found[node.deviceId] = node
                             _discovered.value = found.values.toList()
+                            if (isNew) {
+                                lastPayload?.let { ownPayload ->
+                                    scope.launch {
+                                        runCatching {
+                                            DatagramSocket().use { replySock ->
+                                                replySock.send(
+                                                    DatagramPacket(
+                                                        ownPayload,
+                                                        ownPayload.size,
+                                                        packet.address,
+                                                        DiscoveryProvider.LAN_ANNOUNCE_PORT,
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

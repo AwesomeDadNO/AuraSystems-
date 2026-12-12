@@ -1,0 +1,16 @@
+{
+  "hello": {
+    "status": "ok",
+    "protocol": "AuraConnect/1.0",
+    "role": "core",
+    "server_id": "core-8f2a1c90",
+    "server_name": "AuraServer Living Room",
+    "local_only": true,
+    "zero_telemetry": true
+  },
+  "sse_frames": [
+    "id: 1\nevent: playback.started\ndata: {\"deviceId\":\"tv-livingroom\",\"title\":\"Take Me Back to Eden\"}\n\n",
+    "id: 2\nevent: smarthub.state_changed\ndata: {\"entity_id\":\"matter.1.1\",\"protocol_source\":\"direct_matter\",\"state\":\"on\"}\n\n",
+    "id: 3\nevent: jarvis.alert\ndata: {\"severity\":\"medium\",\"title\":\"Unusual connection hour\"}\n\n"
+  ]
+}

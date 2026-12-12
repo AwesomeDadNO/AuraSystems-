@@ -114,9 +114,12 @@ object AuraPlayReceiver {
                     }
                 }
             }
-            PlayAction.QUEUE_REMOVE,
-            PlayAction.QUEUE_MOVE,
-            -> Unit
+            PlayAction.QUEUE_REMOVE -> cmd.fromIndex?.let { AudioPlayerManager.removeFromQueue(it) }
+            PlayAction.QUEUE_MOVE -> {
+                val from = cmd.fromIndex
+                val to = cmd.toIndex
+                if (from != null && to != null) AudioPlayerManager.moveInQueue(from, to)
+            }
         }
     }
 

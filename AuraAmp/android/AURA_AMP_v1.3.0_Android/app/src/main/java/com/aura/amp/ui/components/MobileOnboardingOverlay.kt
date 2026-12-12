@@ -46,7 +46,7 @@ fun MobileOnboardingOverlay(
     var step by remember { mutableStateOf(MobileOnboardingStep.CHOOSE) }
     var servers by remember { mutableStateOf<List<AmcServerInfo>>(emptyList()) }
     var localApps by remember { mutableStateOf<List<InstalledAuraApp>>(emptyList()) }
-    var serverUrl by remember { mutableStateOf("http://192.168.10.239:8989") }
+    var serverUrl by remember { mutableStateOf("") }
     var pinCode by remember { mutableStateOf("") }
     var profileName by remember { mutableStateOf(tr("Main Profile")) }
     var busy by remember { mutableStateOf(false) }
@@ -55,7 +55,7 @@ fun MobileOnboardingOverlay(
     val selectedLangCode = I18n.language
 
     LaunchedEffect(Unit) {
-        servers = runCatching { AmcManager.discoverServers(2000) }.getOrDefault(emptyList())
+        servers = runCatching { AmcManager.discoverServers(2500, context) }.getOrDefault(emptyList())
         if (servers.isNotEmpty()) serverUrl = servers.first().baseUrl
         localApps = runCatching { AuraConnectManager.handoffProvider?.discoverLocalApps().orEmpty() }.getOrDefault(emptyList())
     }
@@ -154,13 +154,20 @@ fun MobileOnboardingOverlay(
                                         scope.launch {
                                             busy = true
                                             val devId = UserPreferences.getOrCreateAuraCoreDeviceId(context)
-                                            val res = AmcManager.claimCode(serverUrl, pinCode, deviceId = devId)
+                                            val devIdentity = UserPreferences.ensureAuraCoreDeviceIdentity(context)
+                                            val res = AmcManager.claimCode(
+                                                serverUrl,
+                                                pinCode,
+                                                deviceId = devId,
+                                                publicKeySpkiBase64 = devIdentity.publicKeySpkiBase64,
+                                            )
                                             if (res.isSuccess) {
                                                 val pair = res.getOrThrow()
                                                 UserPreferences.saveAuraCoreConnection(
                                                     context, pair.baseUrl, pair.token, pair.serverId, pair.serverName,
                                                     plainUrl = pair.plainUrl, pin = pair.pin,
                                                 )
+                                                AmcManager.renewDeviceCertificate(context)
                                                 AuraSyncManager.pullAndMerge(context, force = true)
                                                 AuraSyncManager.startRealtimeSync(context)
                                                 UserPreferences.setOnboardingCompleted(context, true)

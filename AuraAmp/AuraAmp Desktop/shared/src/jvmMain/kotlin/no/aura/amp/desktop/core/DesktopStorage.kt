@@ -44,8 +44,10 @@ object DesktopStorage {
     private val vaults = HashMap<String, SecureStorage>()
 
     @Synchronized
-    fun vault(namespace: String): SecureStorage =
-        vaults.getOrPut(namespace) { ScopedFileSecureStorage(File(dataDir, "vault/$namespace.properties")) }
+    fun vault(namespace: String): SecureStorage {
+        val target = File(dataDir, "vault/$namespace.properties")
+        return vaults.getOrPut(target.absolutePath) { ScopedFileSecureStorage(target) }
+    }
 
     fun openExternalUrl(url: String): Result<Unit> = runCatching {
         val custom = openBrowserHandler
@@ -76,10 +78,96 @@ private class ScopedFileSecureStorage(private val file: File) : SecureStorage {
         }
     }
 
-    override fun get(key: String): String? = synchronized(lock) { props.getProperty(key) }
+    @Volatile
+    private var cachedMasterKey: javax.crypto.SecretKey? = null
+
+    private fun masterKey(): javax.crypto.SecretKey {
+        cachedMasterKey?.let { return it }
+        synchronized(lock) {
+            cachedMasterKey?.let { return it }
+            val os = System.getProperty("os.name").orEmpty().lowercase()
+            val keyBytes = if ("mac" in os) {
+                loadOrCreateMacKeychainKey() ?: loadOrCreateLocalKeyFile()
+            } else {
+                loadOrCreateLocalKeyFile()
+            }
+            val key = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+            cachedMasterKey = key
+            return key
+        }
+    }
+
+    private fun loadOrCreateMacKeychainKey(): ByteArray? = runCatching {
+        val account = "vault-master-key"
+        val service = "no.aura.amp.vault"
+        val readProc = ProcessBuilder(
+            "security", "find-generic-password", "-a", account, "-s", service, "-w"
+        ).redirectErrorStream(true).start()
+        if (readProc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && readProc.exitValue() == 0) {
+            val decoded = runCatching {
+                java.util.Base64.getDecoder().decode(readProc.inputStream.bufferedReader().readText().trim())
+            }.getOrNull()
+            if (decoded != null && decoded.size == 32) return@runCatching decoded
+        }
+        val fresh = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(fresh)
+        val addProc = ProcessBuilder(
+            "security", "add-generic-password", "-U", "-a", account, "-s", service, "-w", b64
+        ).redirectErrorStream(true).start()
+        if (addProc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && addProc.exitValue() == 0) {
+            fresh
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    private fun loadOrCreateLocalKeyFile(): ByteArray {
+        val keyFile = File(file.parentFile, ".vault.key")
+        if (keyFile.isFile) {
+            val raw = runCatching { java.util.Base64.getDecoder().decode(keyFile.readText().trim()) }.getOrNull()
+            if (raw != null && raw.size == 32) return raw
+        }
+        val fresh = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        keyFile.parentFile?.mkdirs()
+        keyFile.writeText(java.util.Base64.getEncoder().encodeToString(fresh))
+        setOwnerOnlyPermissions(keyFile)
+        return fresh
+    }
+
+    private fun encrypt(plaintext: String): String {
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, masterKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val b64 = java.util.Base64.getEncoder()
+        return "$ENC_PREFIX${b64.encodeToString(iv)}:${b64.encodeToString(ct)}"
+    }
+
+    private fun decrypt(stored: String): String? {
+        if (!stored.startsWith(ENC_PREFIX)) return stored
+        val parts = stored.removePrefix(ENC_PREFIX).split(':', limit = 2)
+        if (parts.size != 2) return null
+        return runCatching {
+            val iv = java.util.Base64.getDecoder().decode(parts[0])
+            val ct = java.util.Base64.getDecoder().decode(parts[1])
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, masterKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    override fun get(key: String): String? = synchronized(lock) {
+        val raw = props.getProperty(key) ?: return null
+        val decoded = decrypt(raw) ?: return null
+        if (!raw.startsWith(ENC_PREFIX)) {
+            props.setProperty(key, encrypt(decoded))
+            flushLocked()
+        }
+        decoded
+    }
 
     override fun put(key: String, value: String) = synchronized(lock) {
-        props.setProperty(key, value)
+        props.setProperty(key, encrypt(value))
         flushLocked()
     }
 
@@ -96,10 +184,18 @@ private class ScopedFileSecureStorage(private val file: File) : SecureStorage {
         runCatching {
             file.parentFile?.mkdirs()
             file.outputStream().use { props.store(it, "AuraAmp Secure Storage") }
-            file.setReadable(false, false)
-            file.setReadable(true, true)
-            file.setWritable(false, false)
-            file.setWritable(true, true)
+            setOwnerOnlyPermissions(file)
         }
+    }
+
+    private fun setOwnerOnlyPermissions(target: File) {
+        target.setReadable(false, false)
+        target.setReadable(true, true)
+        target.setWritable(false, false)
+        target.setWritable(true, true)
+    }
+
+    companion object {
+        private const val ENC_PREFIX = "enc_v1:"
     }
 }

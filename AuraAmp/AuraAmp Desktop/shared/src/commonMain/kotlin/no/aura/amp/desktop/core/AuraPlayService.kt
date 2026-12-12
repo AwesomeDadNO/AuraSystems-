@@ -103,6 +103,7 @@ interface AuraPlayGateway {
     fun closePairingWindow() = Unit
     fun pushSnapshotToPeers(snapshot: AuraSnapshot) = Unit
     fun syncSnapshotsWithAllPeers() = Unit
+    suspend fun syncSnapshotsWithAllPeersResult(): Result<Int> = Result.success(0)
     suspend fun discoverLocalHandoffApps(): List<InstalledAuraApp> = emptyList()
     suspend fun importFromLocalApp(packageId: String): Result<AuraSnapshot> = Result.failure(UnsupportedOperationException())
     fun castToSpeakerGroup(deviceIds: List<String>, groupId: String, tracks: List<TrackItem>, startIndex: Int = 0) = Unit
@@ -120,6 +121,7 @@ interface AuraPlayGateway {
     fun resumeSonos(speakerId: String) = Unit
     fun stopSonos(speakerId: String) = Unit
     fun setSonosVolume(speakerId: String, volume: Int) = Unit
+    fun seekSonos(speakerId: String, positionMs: Long) = Unit
     fun handoffQueue(tracks: List<TrackItem>, startIndex: Int = 0, positionMs: Long = 0L)
     fun sendPlaylists(playlists: List<UserPlaylist>, likedTracks: List<TrackItem>)
     fun sendDeezerArl(arl: String)
@@ -133,6 +135,7 @@ interface AuraPlayGateway {
     fun setRepeatMode(mode: RepeatMode)
     fun addToQueue(track: TrackItem, playNext: Boolean = false) = Unit
     fun removeFromQueue(index: Int)
+    fun moveInQueue(fromIndex: Int, toIndex: Int) = Unit
     fun stop()
 }
 

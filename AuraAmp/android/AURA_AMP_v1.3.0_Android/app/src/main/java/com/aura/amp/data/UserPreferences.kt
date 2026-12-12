@@ -129,13 +129,19 @@ object UserPreferences {
         prefs(context).edit().putString(KEY_AUDIO_QUALITY, quality.key).apply()
     }
 
-    // Eclipse Deezer ARL Token
+    // Eclipse Deezer ARL Token (encrypted in AndroidSecureVault with automatic legacy pref migration)
     fun getDeezerArlToken(context: Context): String {
-        return prefs(context).getString(KEY_DEEZER_ARL, "") ?: ""
+        return readVaultOrMigrate(context, KEY_DEEZER_ARL, clearLegacyPref = true)
     }
 
     fun setDeezerArlToken(context: Context, token: String) {
-        prefs(context).edit().putString(KEY_DEEZER_ARL, token).apply()
+        val clean = token.trim()
+        if (clean.isBlank()) {
+            AndroidSecureVault.remove(context, KEY_DEEZER_ARL)
+        } else {
+            AndroidSecureVault.put(context, KEY_DEEZER_ARL, clean)
+        }
+        prefs(context).edit().remove(KEY_DEEZER_ARL).apply()
     }
 
     fun getEclipseManifestUrl(context: Context): String {
@@ -198,6 +204,27 @@ object UserPreferences {
 
     private const val KEY_AURACORE_PLAIN_URL = "auracore_plain_url"
     private const val KEY_AURACORE_PIN = "auracore_tls_pin"
+    private const val KEY_AURACORE_DEVICE_PKCS8 = "auracore_device_pkcs8"
+    private const val KEY_AURACORE_DEVICE_SPKI = "auracore_device_spki"
+    private const val KEY_AURACORE_DEVICE_PIN = "auracore_device_pin"
+    private const val KEY_AURACORE_CERT_DER = "auracore_cert_der_b64"
+    private const val KEY_AURACORE_CERT_EPOCH = "auracore_cert_epoch"
+    private const val KEY_AURACORE_CERT_NOT_AFTER = "auracore_cert_not_after"
+    private const val KEY_AURACORE_CONN_STATE = "auracore_conn_state"
+    private const val KEY_AURACORE_REPAIR_REQUIRED = "auracore_repair_required"
+
+    private fun readVaultOrMigrate(context: Context, key: String, clearLegacyPref: Boolean = false): String {
+        val vaulted = AndroidSecureVault.get(context, key)
+        if (!vaulted.isNullOrBlank()) return vaulted
+        val legacy = prefs(context).getString(key, "").orEmpty()
+        if (legacy.isNotBlank()) {
+            AndroidSecureVault.put(context, key, legacy)
+            if (clearLegacyPref) {
+                prefs(context).edit().remove(key).apply()
+            }
+        }
+        return legacy
+    }
 
     /** Stable device ID for AuraCore pairing so re-pairing keeps granted profile access. */
     fun getOrCreateAuraCoreDeviceId(context: Context): String {
@@ -205,6 +232,21 @@ object UserPreferences {
         if (stored.isNotBlank()) return stored
         val generated = "auraamp_mobile_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)
         prefs(context).edit().putString(KEY_AURACORE_DEVICE_ID, generated).apply()
+        return generated
+    }
+
+    fun ensureAuraCoreDeviceIdentity(context: Context): no.aura.sdk.SdkDeviceIdentity {
+        val pkcs8 = AndroidSecureVault.get(context, KEY_AURACORE_DEVICE_PKCS8).orEmpty()
+        val spki = AndroidSecureVault.get(context, KEY_AURACORE_DEVICE_SPKI).orEmpty()
+        val pin = AndroidSecureVault.get(context, KEY_AURACORE_DEVICE_PIN).orEmpty()
+        if (pkcs8.isNotBlank() && spki.isNotBlank() && com.aura.amp.repository.AuraCoreTls.validPin(pin)) {
+            return no.aura.sdk.SdkDeviceIdentity(pkcs8, spki, pin)
+        }
+        val generated = no.aura.sdk.AuraSdkBridge.generateDeviceIdentity().getOrThrow()
+        AndroidSecureVault.put(context, KEY_AURACORE_DEVICE_PKCS8, generated.pkcs8Base64)
+        AndroidSecureVault.put(context, KEY_AURACORE_DEVICE_SPKI, generated.publicKeySpkiBase64)
+        AndroidSecureVault.put(context, KEY_AURACORE_DEVICE_PIN, generated.spkiPin)
+        getOrCreateAuraCoreDeviceId(context)
         return generated
     }
 
@@ -241,21 +283,102 @@ object UserPreferences {
     }
 
     /** Where calls to AuraCore go: its encrypted address once paired with its key, else the plain one. */
-    fun getAuraCoreServerUrl(context: Context) = prefs(context).getString(KEY_AMC_URL, "").orEmpty()
+    fun getAuraCoreServerUrl(context: Context) = readVaultOrMigrate(context, KEY_AMC_URL)
         .also { com.aura.amp.repository.AuraCoreTls.load(context, it) }
     /** AuraCore's plain home-network address (music and cover links); empty when calls also go there. */
     fun getAuraCorePlainUrl(context: Context) = prefs(context).getString(KEY_AURACORE_PLAIN_URL, "").orEmpty()
     /** AuraCore's key (base64 SHA-256 of its public key), remembered at pairing. */
-    fun getAuraCorePin(context: Context) = prefs(context).getString(KEY_AURACORE_PIN, "").orEmpty()
+    fun getAuraCorePin(context: Context) = readVaultOrMigrate(context, KEY_AURACORE_PIN)
     fun setAuraCoreEncrypted(context: Context, url: String, plainUrl: String, pin: String) {
-        prefs(context).edit().putString(KEY_AMC_URL, url.trim().trimEnd('/'))
+        val cleanUrl = url.trim().trimEnd('/')
+        AndroidSecureVault.put(context, KEY_AMC_URL, cleanUrl)
+        AndroidSecureVault.put(context, KEY_AURACORE_PIN, pin)
+        prefs(context).edit().putString(KEY_AMC_URL, cleanUrl)
             .putString(KEY_AURACORE_PLAIN_URL, plainUrl.trim().trimEnd('/')).putString(KEY_AURACORE_PIN, pin).apply()
     }
-    fun getAuraCoreAccessToken(context: Context) = prefs(context).getString(KEY_AMC_TOKEN, "").orEmpty()
+    fun getAuraCoreAccessToken(context: Context) = readVaultOrMigrate(context, KEY_AMC_TOKEN, clearLegacyPref = true)
     fun getAuraCoreServerId(context: Context) = prefs(context).getString(KEY_AMC_SERVER_ID, "").orEmpty()
     fun getAuraCoreServerName(context: Context) = prefs(context).getString(KEY_AMC_SERVER_NAME, "").orEmpty()
     fun getAuraCoreVersion(context: Context) = prefs(context).getString(KEY_AURACORE_VERSION, "1.0.7-alpha").orEmpty()
-    fun isAuraCoreConnected(context: Context) = getAuraCoreServerUrl(context).isNotBlank() && getAuraCoreAccessToken(context).isNotBlank()
+
+    fun getAuraCoreCertEpoch(context: Context): Long =
+        AndroidSecureVault.get(context, KEY_AURACORE_CERT_EPOCH)?.toLongOrNull() ?: 0L
+
+    fun getAuraCoreCertNotAfter(context: Context): Long =
+        AndroidSecureVault.get(context, KEY_AURACORE_CERT_NOT_AFTER)?.toLongOrNull() ?: 0L
+
+    fun getAuraCoreCertDerB64(context: Context): String =
+        AndroidSecureVault.get(context, KEY_AURACORE_CERT_DER).orEmpty()
+
+    fun saveAuraCoreCertificate(context: Context, certDerB64: String, epoch: Long, notAfterUnix: Long) {
+        AndroidSecureVault.put(context, KEY_AURACORE_CERT_DER, certDerB64)
+        AndroidSecureVault.put(context, KEY_AURACORE_CERT_EPOCH, epoch.toString())
+        AndroidSecureVault.put(context, KEY_AURACORE_CERT_NOT_AFTER, notAfterUnix.toString())
+        AndroidSecureVault.put(context, KEY_AURACORE_REPAIR_REQUIRED, "false")
+        AndroidSecureVault.put(context, KEY_AURACORE_CONN_STATE, no.aura.sdk.SdkConnectionState.AUTHENTICATED.name)
+    }
+
+    fun getAuraCoreConnectionState(context: Context): String =
+        AndroidSecureVault.get(context, KEY_AURACORE_CONN_STATE)
+            ?.takeIf { it.isNotBlank() }
+            ?: if (isAuraCoreConnected(context)) no.aura.sdk.SdkConnectionState.CONNECTED.name
+            else no.aura.sdk.SdkConnectionState.DISCONNECTED.name
+
+    fun setAuraCoreConnectionState(context: Context, state: String) {
+        AndroidSecureVault.put(context, KEY_AURACORE_CONN_STATE, state)
+    }
+
+    fun isAuraCoreRePairRequired(context: Context): Boolean =
+        AndroidSecureVault.get(context, KEY_AURACORE_REPAIR_REQUIRED) == "true"
+
+    fun setAuraCoreRePairRequired(context: Context, required: Boolean) {
+        AndroidSecureVault.put(context, KEY_AURACORE_REPAIR_REQUIRED, if (required) "true" else "false")
+    }
+
+    /**
+     * Migrates previously paired server trust safely:
+     * preserves compatible `https://` + valid 44-char SPKI pin + token; rejects legacy `http://` or unpinned entries.
+     */
+    fun migrateAuraCoreTrustState(context: Context): Boolean {
+        val url = getAuraCoreServerUrl(context)
+        val token = getAuraCoreAccessToken(context)
+        val pin = getAuraCorePin(context)
+        if (url.isBlank() && token.isBlank()) return true
+        val compatible = url.startsWith("https://", ignoreCase = true) &&
+            com.aura.amp.repository.AuraCoreTls.validPin(pin) && token.isNotBlank()
+        if (compatible) {
+            setAuraCoreRePairRequired(context, false)
+            if (AndroidSecureVault.get(context, KEY_AURACORE_CONN_STATE).isNullOrBlank()) {
+                setAuraCoreConnectionState(context, no.aura.sdk.SdkConnectionState.CONNECTED.name)
+            }
+            return true
+        }
+        AndroidSecureVault.remove(context, KEY_AMC_TOKEN)
+        AndroidSecureVault.remove(context, KEY_AURACORE_CERT_DER)
+        prefs(context).edit().remove(KEY_AMC_TOKEN).apply()
+        setAuraCoreRePairRequired(context, true)
+        setAuraCoreConnectionState(context, no.aura.sdk.SdkConnectionState.REVOKED.name)
+        return false
+    }
+
+    fun markAuraCoreRevoked(context: Context) {
+        AndroidSecureVault.remove(context, KEY_AMC_TOKEN)
+        AndroidSecureVault.remove(context, KEY_AURACORE_CERT_DER)
+        prefs(context).edit().remove(KEY_AMC_TOKEN).apply()
+        setAuraCoreRePairRequired(context, true)
+        setAuraCoreConnectionState(context, no.aura.sdk.SdkConnectionState.REVOKED.name)
+        com.aura.amp.repository.MobileAuraGuard.forget(context)
+        no.aura.connect.pairing.AndroidCoreProfiles.publish(context, null)
+    }
+
+    fun isAuraCoreConnected(context: Context): Boolean {
+        if (isAuraCoreRePairRequired(context)) return false
+        val url = getAuraCoreServerUrl(context)
+        val pin = getAuraCorePin(context)
+        val token = getAuraCoreAccessToken(context)
+        return url.startsWith("https://", ignoreCase = true) &&
+            com.aura.amp.repository.AuraCoreTls.validPin(pin) && token.isNotBlank()
+    }
 
     fun saveAuraCoreConnection(
         context: Context,
@@ -267,11 +390,18 @@ object UserPreferences {
         plainUrl: String? = null,
         pin: String? = null,
     ) {
+        val cleanUrl = url.trim().trimEnd('/')
+        AndroidSecureVault.put(context, KEY_AMC_URL, cleanUrl)
+        AndroidSecureVault.put(context, KEY_AMC_TOKEN, token)
+        if (!pin.isNullOrBlank()) AndroidSecureVault.put(context, KEY_AURACORE_PIN, pin)
+        else AndroidSecureVault.remove(context, KEY_AURACORE_PIN)
+        AndroidSecureVault.put(context, KEY_AURACORE_REPAIR_REQUIRED, "false")
+        AndroidSecureVault.put(context, KEY_AURACORE_CONN_STATE, no.aura.sdk.SdkConnectionState.CONNECTED.name)
         prefs(context).edit()
-            .putString(KEY_AMC_URL, url.trim().trimEnd('/'))
+            .putString(KEY_AMC_URL, cleanUrl)
             .putString(KEY_AURACORE_PLAIN_URL, plainUrl?.trim()?.trimEnd('/'))
             .putString(KEY_AURACORE_PIN, pin)
-            .putString(KEY_AMC_TOKEN, token)
+            .remove(KEY_AMC_TOKEN)
             .putString(KEY_AMC_SERVER_ID, serverId)
             .putString(KEY_AMC_SERVER_NAME, serverName)
             .putString(KEY_AURACORE_VERSION, version)
@@ -289,6 +419,11 @@ object UserPreferences {
 
     fun clearAuraCoreConnection(context: Context) {
         no.aura.connect.pairing.AndroidCoreProfiles.publish(context, null)
+        listOf(
+            KEY_AMC_URL, KEY_AURACORE_PIN, KEY_AMC_TOKEN, KEY_AURACORE_CERT_DER,
+            KEY_AURACORE_CERT_EPOCH, KEY_AURACORE_CERT_NOT_AFTER,
+            KEY_AURACORE_CONN_STATE, KEY_AURACORE_REPAIR_REQUIRED,
+        ).forEach { AndroidSecureVault.remove(context, it) }
         prefs(context).edit()
             .remove(KEY_AMC_URL)
             .remove(KEY_AURACORE_PLAIN_URL)
@@ -324,6 +459,24 @@ object UserPreferences {
 
     fun setOnboardingCompleted(context: Context, done: Boolean = true) {
         prefs(context).edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
+    }
+
+    // AuraSync toggle & last successful sync timestamp (per-app preference; works P2P or with AuraServer)
+    private const val KEY_AURASYNC_ENABLED = "aurasync_enabled"
+    private const val KEY_AURASYNC_LAST_AT = "aurasync_last_at"
+
+    fun isAuraSyncEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AURASYNC_ENABLED, true)
+
+    fun setAuraSyncEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AURASYNC_ENABLED, enabled).apply()
+    }
+
+    fun getAuraSyncLastAt(context: Context): Long =
+        prefs(context).getLong(KEY_AURASYNC_LAST_AT, 0L)
+
+    fun setAuraSyncLastAt(context: Context, timestampMs: Long) {
+        prefs(context).edit().putLong(KEY_AURASYNC_LAST_AT, timestampMs).apply()
     }
 
     // AuraMusic Companion (AMC) aliases for full backward compatibility

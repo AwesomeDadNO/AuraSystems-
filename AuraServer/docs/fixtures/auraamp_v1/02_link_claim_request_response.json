@@ -1,0 +1,34 @@
+{
+  "request": {
+    "code": "482199",
+    "application": "AuraAmp",
+    "device_id": "auraamp-android-01",
+    "name": "Pixel 9 Pro",
+    "type": "PHONE",
+    "public_key_base64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEexampleKeyBytes==",
+    "capabilities": ["stream", "remote", "sync", "smarthub"]
+  },
+  "response": {
+    "status": "paired",
+    "token": "ac_0123456789abcdef0123456789abcdef",
+    "device_id": "auraamp-android-01",
+    "name": "Pixel 9 Pro",
+    "server": {
+      "server_id": "core-8f2a1c90",
+      "server_name": "AuraServer Living Room",
+      "type": "CORE",
+      "api": 1
+    },
+    "device": {
+      "id": "auraamp-android-01",
+      "name": "Pixel 9 Pro",
+      "type": "PHONE",
+      "can_stream": true,
+      "can_remote": true
+    },
+    "backup": {
+      "status": "backup_completed",
+      "filename": "auraserver-20261209T103000Z.aurabak"
+    }
+  }
+}

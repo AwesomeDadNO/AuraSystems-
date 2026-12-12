@@ -22,6 +22,7 @@ interface PlaylistStore {
     fun removeTrack(playlistId: String, trackId: String)
     fun updateTrackMetadata(trackId: String, title: String, artist: String, album: String) = Unit
     fun mergeRemote(remote: List<UserPlaylist>)
+    fun removePlaylistsById(ids: Set<String>) = Unit
 }
 
 class InMemoryPlaylistStore(
@@ -87,19 +88,11 @@ class InMemoryPlaylistStore(
         remote.forEach { byId[it.id] = it }
         _playlists.value = byId.values.toList()
     }
+
+    override fun removePlaylistsById(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        _playlists.value = _playlists.value.filterNot { it.id in ids }
+    }
 }
 
-fun defaultSamplePlaylists(): List<UserPlaylist> = listOf(
-    UserPlaylist(
-        id = "pl_late_night",
-        name = "Late Night • Hi-Res",
-        description = "Calm lossless listening for the evening.",
-        tracks = DemoCatalog.playlistTracks.take(3),
-    ),
-    UserPlaylist(
-        id = "pl_studio_ref",
-        name = "Studio Reference",
-        description = "Reference tracks for DAC and headphones.",
-        tracks = DemoCatalog.popularTracks.take(3),
-    ),
-)
+fun defaultSamplePlaylists(): List<UserPlaylist> = emptyList()

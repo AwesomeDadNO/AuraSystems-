@@ -151,6 +151,16 @@ object SonosLanBridge {
         return sendSoapAction(speaker.ip, speaker.port, "RenderingControl", "SetVolume", buildSetVolumeArgs(volume)).map { }
     }
 
+    fun seekSpeaker(speaker: SonosSpeaker, positionMs: Long): Result<Unit> {
+        val totalSec = positionMs / 1000L
+        val hours = totalSec / 3600L
+        val minutes = (totalSec % 3600L) / 60L
+        val seconds = totalSec % 60L
+        val target = "%02d:%02d:%02d".format(hours, minutes, seconds)
+        val args = "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>$target</Target>"
+        return sendSoapAction(speaker.ip, speaker.port, "AVTransport", "Seek", args).map { }
+    }
+
     fun setSpeakerMute(speaker: SonosSpeaker, mute: Boolean): Result<Unit> {
         return sendSoapAction(speaker.ip, speaker.port, "RenderingControl", "SetMute", buildSetMuteArgs(mute)).map { }
     }

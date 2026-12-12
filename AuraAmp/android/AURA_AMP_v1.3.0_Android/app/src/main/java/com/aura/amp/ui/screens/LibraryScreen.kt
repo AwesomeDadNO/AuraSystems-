@@ -333,11 +333,18 @@ fun LibraryScreen(
                         Text(com.aura.amp.i18n.twoTone("AuraCore Music Engine").first, style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary))
                         Text(com.aura.amp.i18n.twoTone("AuraCore Music Engine").second, style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = AuraOrangeAccent))
                     }
-                    Text(
-                        text = if (amcTracks.size > 20) tr("Open server (%s) →", amcTracks.size) else amcServerName.ifBlank { "AuraCore" },
-                        style = TextStyle(fontSize = 13.sp, color = AuraOrangeAccent, fontWeight = FontWeight.Bold),
-                        modifier = Modifier.clickable { onOpenServer("AuraCore") }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { localAudioPicker.launch(arrayOf("audio/*")) }, enabled = !importingLocalFiles) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = AuraOrangeAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text(tr("Add files"), color = AuraOrangeAccent, fontSize = 12.sp)
+                        }
+                        Text(
+                            text = if (amcTracks.size > 20) tr("Open server (%s) →", amcTracks.size) else amcServerName.ifBlank { "AuraCore" },
+                            style = TextStyle(fontSize = 13.sp, color = AuraOrangeAccent, fontWeight = FontWeight.Bold),
+                            modifier = Modifier.clickable { onOpenServer("AuraCore") }
+                        )
+                    }
                 }
 
                 if (isLoadingAmc) {

@@ -1,0 +1,25 @@
+[package]
+name = "aura-smarthub"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aura-connect = { path = "../aura-connect" }
+aura-db = { path = "../aura-db" }
+aura-guard = { path = "../aura-guard" }
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1.5", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1.40", features = ["full"] }
+tokio-tungstenite = "0.29"
+tracing = "0.1"
+url = "2.5"
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3.12"

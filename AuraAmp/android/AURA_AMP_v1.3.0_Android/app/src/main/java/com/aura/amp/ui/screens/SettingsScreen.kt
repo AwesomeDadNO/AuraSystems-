@@ -100,8 +100,11 @@ fun SettingsScreen(
     var auraCoreServerUrl by remember { mutableStateOf(UserPreferences.getAuraCoreServerUrl(context)) }
     var auraCoreServerName by remember { mutableStateOf(UserPreferences.getAuraCoreServerName(context)) }
     var auraCoreVersion by remember { mutableStateOf(UserPreferences.getAuraCoreVersion(context)) }
-    var auraCoreUrlInput by remember { mutableStateOf(UserPreferences.getAuraCoreServerUrl(context).ifBlank { "http://192.168.10.239:8989" }) }
+    var auraCoreUrlInput by remember { mutableStateOf(UserPreferences.getAuraCoreServerUrl(context)) }
     var auraCoreCodeInput by remember { mutableStateOf("") }
+    var auraSyncEnabled by remember { mutableStateOf(UserPreferences.isAuraSyncEnabled(context)) }
+    var manualPeerAddress by remember { mutableStateOf("") }
+    var manualPeerCode by remember { mutableStateOf("") }
     var isDiscoveringAuraCore by remember { mutableStateOf(false) }
     var isPairingAuraCore by remember { mutableStateOf(false) }
     var isSyncingAuraCore by remember { mutableStateOf(false) }
@@ -373,16 +376,31 @@ fun SettingsScreen(
                         }
                     }
 
-                    com.aura.amp.ui.components.PhotoBackupCard()
+                    com.aura.amp.ui.components.BuyMeACoffeeCard()
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { AuraConnectManager.openRemote() },
+                            onClick = {
+                                scope.launch {
+                                    isPairingAuraCore = true
+                                    auraCoreStatusMsg = tr("Checking AuraServer connection…")
+                                    val verify = AmcManager.verifySessionAndEpoch(context)
+                                    val sum = AmcManager.fetchLibrarySummary(context)
+                                    if (sum.isSuccess) amcSummary = sum.getOrNull()
+                                    isPairingAuraCore = false
+                                    auraCoreStatusMsg = if (verify.isSuccess) {
+                                        tr("Reconnected to %s!", auraCoreServerName.ifBlank { "AuraServer" })
+                                    } else {
+                                        verify.exceptionOrNull()?.message ?: tr("Reconnect failed.")
+                                    }
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = AuraPill),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            enabled = !isPairingAuraCore
                         ) {
-                            Text(tr("Pair Device"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                            Text(tr("Reconnect"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
                         }
                         Button(
                             onClick = {
@@ -393,14 +411,14 @@ fun SettingsScreen(
                                     auraCoreServerUrl = ""
                                     auraCoreServerName = ""
                                     amcSummary = null
-                                    auraCoreStatusMsg = tr("Disconnected from AuraCore.")
+                                    auraCoreStatusMsg = tr("Disconnected from AuraServer.")
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE74C3C)),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("Unpair"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(tr("Disconnect"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
@@ -428,12 +446,18 @@ fun SettingsScreen(
                                     isPairingAuraCore = true
                                     auraCoreStatusMsg = tr("Connecting to AuraCore …")
                                     val stableDeviceId = UserPreferences.getOrCreateAuraCoreDeviceId(context)
-                                    val res = AmcManager.claimCode(offer.address, offer.code, deviceId = stableDeviceId, qrOffer = offer, deviceType = no.aura.connect.tailnet.tailnetDeviceType(context))
+                                    val devIdentity = UserPreferences.ensureAuraCoreDeviceIdentity(context)
+                                    val res = AmcManager.claimCode(
+                                        offer.address, offer.code, deviceId = stableDeviceId, qrOffer = offer,
+                                        deviceType = no.aura.connect.tailnet.tailnetDeviceType(context),
+                                        publicKeySpkiBase64 = devIdentity.publicKeySpkiBase64,
+                                    )
                                     isPairingAuraCore = false
                                     if (res.isSuccess) {
                                         val pair = res.getOrThrow()
                                         UserPreferences.saveAuraCoreConnection(context, pair.baseUrl, pair.token, pair.serverId, pair.serverName,
                                             plainUrl = pair.plainUrl, pin = pair.pin)
+                                        AmcManager.renewDeviceCertificate(context)
                                         guardActive = MobileAuraGuard.ensureEnrolled(context)
                                         auraCoreConnected = true
                                         auraCoreServerUrl = pair.baseUrl
@@ -467,13 +491,13 @@ fun SettingsScreen(
                         onClick = {
                             scope.launch {
                                 isDiscoveringAuraCore = true
-                                auraCoreStatusMsg = tr("Looking for AuraCore on Wi-Fi (UDP 47132) …")
-                                auraCoreDiscoveredServers = AmcManager.discoverServers(3000)
+                                auraCoreStatusMsg = tr("Scanning local network for AuraServer (UDP 47132)…")
+                                auraCoreDiscoveredServers = AmcManager.discoverServers(3000, context)
                                 isDiscoveringAuraCore = false
                                 if (auraCoreDiscoveredServers.isEmpty()) {
-                                    auraCoreStatusMsg = tr("No AuraCore server was found. Enter its address yourself (for example http://192.168.10.x:8989).")
+                                    auraCoreStatusMsg = tr("No AuraServer found on LAN. Enter LAN IP (e.g. https://192.168.10.248:8443) or Tailscale address.")
                                 } else {
-                                    auraCoreStatusMsg = tr("Found %s AuraCore server(s).", auraCoreDiscoveredServers.size)
+                                    auraCoreStatusMsg = tr("Found %s AuraServer instance(s).", auraCoreDiscoveredServers.size)
                                     if (auraCoreDiscoveredServers.size == 1) {
                                         auraCoreUrlInput = auraCoreDiscoveredServers.first().baseUrl
                                     }
@@ -485,7 +509,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !isDiscoveringAuraCore
                     ) {
-                        Text(if (isDiscoveringAuraCore) tr("Searching Wi-Fi …") else tr("✨ Find AuraCore on Wi-Fi"), fontWeight = FontWeight.Bold, color = AuraOnAccent)
+                        Text(if (isDiscoveringAuraCore) tr("Searching Wi-Fi …") else tr("✨ Scan Local Network for AuraServer"), fontWeight = FontWeight.Bold, color = AuraOnAccent)
                     }
 
                     if (auraCoreDiscoveredServers.isNotEmpty()) {
@@ -518,7 +542,8 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = auraCoreUrlInput,
                         onValueChange = { auraCoreUrlInput = it },
-                        label = { Text(tr("Server address (http://192.168.x.x:8989)")) },
+                        label = { Text(tr("AuraServer address (https://192.168.x.x:8443 or Tailscale)")) },
+                        placeholder = { Text("https://192.168.10.248:8443 or host.ts.net", color = AuraTextSecondary) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -549,12 +574,18 @@ fun SettingsScreen(
                                 isPairingAuraCore = true
                                 auraCoreStatusMsg = tr("Connecting to AuraCore …")
                                 val stableDeviceId = UserPreferences.getOrCreateAuraCoreDeviceId(context)
-                                val res = AmcManager.claimCode(auraCoreUrlInput, auraCoreCodeInput, deviceId = stableDeviceId, deviceType = no.aura.connect.tailnet.tailnetDeviceType(context))
+                                val devIdentity = UserPreferences.ensureAuraCoreDeviceIdentity(context)
+                                val res = AmcManager.claimCode(
+                                    auraCoreUrlInput, auraCoreCodeInput, deviceId = stableDeviceId,
+                                    deviceType = no.aura.connect.tailnet.tailnetDeviceType(context),
+                                    publicKeySpkiBase64 = devIdentity.publicKeySpkiBase64,
+                                )
                                 isPairingAuraCore = false
                                 if (res.isSuccess) {
                                     val pair = res.getOrThrow()
                                     UserPreferences.saveAuraCoreConnection(context, pair.baseUrl, pair.token, pair.serverId, pair.serverName,
                                         plainUrl = pair.plainUrl, pin = pair.pin)
+                                    AmcManager.renewDeviceCertificate(context)
                                     guardActive = MobileAuraGuard.ensureEnrolled(context)
                                     auraCoreConnected = true
                                     auraCoreServerUrl = pair.baseUrl
@@ -586,6 +617,263 @@ fun SettingsScreen(
                         text = auraCoreStatusMsg,
                         style = TextStyle(fontSize = 12.sp, color = AuraOrangeAccent, fontWeight = FontWeight.Medium)
                     )
+                }
+            }
+        }
+
+        // Section 1a: Direct Local Devices (AuraConnect P2P — always available, even without AuraServer)
+        val discoveredPeers by AuraConnectManager.devices.collectAsState()
+        val peerPhase by AuraConnectManager.phase.collectAsState()
+        val peerMessage by AuraConnectManager.message.collectAsState()
+        val phonePairingPin by AuraConnectManager.pairingCode.collectAsState()
+        val phoneEndpoint by AuraConnectManager.localEndpoint.collectAsState()
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = AuraCard)
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("Direct Local Devices (AuraConnect)"),
+                            style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                        )
+                        Text(
+                            text = tr("Connect directly to Desktop, TV, or another phone without AuraServer."),
+                            style = TextStyle(fontSize = 12.sp, color = AuraTextSecondary)
+                        )
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            AuraConnectManager.init(context)
+                            AuraConnectManager.scan(forceFromSettings = true)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraOrangeAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (peerPhase == AuraConnectManager.Phase.SCANNING) tr("Scanning…") else tr("Find Local Devices"),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraOnAccent
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            AuraConnectManager.init(context)
+                            if (phonePairingPin == null) AuraConnectManager.openPairingWindow()
+                            else AuraConnectManager.closePairingWindow()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPill),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (phonePairingPin == null) tr("Show Pairing Code") else tr("Hide Code"),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary
+                        )
+                    }
+                }
+
+                if (phonePairingPin != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AuraSurfaceVariant)
+                            .border(1.dp, AuraOrangeAccent, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(tr("Pair to this phone using code:"), fontSize = 12.sp, color = AuraTextSecondary)
+                        Text(phonePairingPin.orEmpty(), fontSize = 26.sp, fontWeight = FontWeight.Black, color = AuraOrangeAccent, letterSpacing = 4.sp)
+                        phoneEndpoint?.takeIf { it.isNotBlank() }?.let { ep ->
+                            Text("${tr("Address")}: $ep", fontSize = 11.5.sp, color = AuraTextPrimary)
+                        }
+                    }
+                }
+
+                val unpairedPeers = discoveredPeers.filter { dev -> pairedPeers.none { it.deviceId == dev.deviceId } }
+                if (unpairedPeers.isNotEmpty()) {
+                    Text(tr("Available devices on this network:"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                    unpairedPeers.forEach { dev ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AuraSurfaceVariant)
+                                .clickable {
+                                    manualPeerAddress = "${dev.host}:${dev.port}"
+                                    AuraConnectManager.select(dev)
+                                    AuraConnectManager.openRemote()
+                                }
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dev.name, fontWeight = FontWeight.Bold, color = AuraTextPrimary, fontSize = 13.sp)
+                                Text("${dev.host}:${dev.port} • ${dev.platform.name}", fontSize = 11.sp, color = AuraTextSecondary)
+                            }
+                            Text(tr("Pair →"), color = AuraOrangeAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = manualPeerAddress,
+                        onValueChange = { manualPeerAddress = it },
+                        label = { Text(tr("Device IP:47131 or Tailscale")) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AuraOrangeAccent, unfocusedBorderColor = AuraPill),
+                    )
+                    OutlinedTextField(
+                        value = manualPeerCode,
+                        onValueChange = { manualPeerCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text(tr("PIN")) },
+                        singleLine = true,
+                        modifier = Modifier.width(105.dp),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AuraOrangeAccent, unfocusedBorderColor = AuraPill),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            AuraConnectManager.init(context)
+                            val target = AuraConnectManager.addManual(manualPeerAddress)
+                            if (target != null) {
+                                AuraConnectManager.connect(target, manualPeerCode, sendArl = false)
+                            }
+                        },
+                        enabled = manualPeerAddress.isNotBlank() && manualPeerCode.length == 6,
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraOrangeAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(tr("Pair Device"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraOnAccent)
+                    }
+                    Button(
+                        onClick = { AuraConnectManager.openRemote() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraPill),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(tr("Remote Control"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                    }
+                }
+
+                if (pairedPeers.isNotEmpty()) {
+                    Text(tr("Trusted devices (%s):", pairedPeers.size), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary)
+                    pairedPeers.forEach { tv ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AuraSurfaceVariant)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tv.name, fontWeight = FontWeight.Bold, color = AuraTextPrimary, fontSize = 13.sp)
+                                val stateLabel = if (tv.isConnected) tr("Connected") else tr("Available")
+                                Text("${tv.device.host}:${tv.device.port} • $stateLabel", fontSize = 11.sp,
+                                    color = if (tv.isConnected) AuraStatusGreen else AuraTextSecondary)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = {
+                                    AuraConnectManager.playOn(tv)
+                                    AuraConnectManager.openRemote()
+                                }) {
+                                    Text(tr("Connect"), color = AuraOrangeAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(onClick = { AuraConnectManager.forget(tv) }) {
+                                    Text(tr("Remove"), color = Color(0xFFE74C3C), fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                peerMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Text(msg, style = TextStyle(fontSize = 12.sp, color = AuraOrangeAccent))
+                }
+            }
+        }
+
+        // Section 1ab: AuraSync (works directly P2P or via AuraServer)
+        val lastSyncedDisplayMs = syncStatus.lastSyncedAt.takeIf { it > 0L } ?: UserPreferences.getAuraSyncLastAt(context)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = AuraCard)
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(tr("AuraSync"), style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary))
+                        val targets = buildList {
+                            if (auraCoreConnected) add("AuraServer")
+                            if (pairedPeers.isNotEmpty()) add("${pairedPeers.size} ${tr("trusted device(s)")}")
+                        }
+                        Text(
+                            text = if (targets.isEmpty()) tr("Pair an AuraServer or local device to sync playlists, likes, history & ARL.")
+                            else tr("Sync targets: %s", targets.joinToString(" + ")),
+                            style = TextStyle(fontSize = 12.sp, color = AuraTextSecondary),
+                        )
+                    }
+                    Switch(
+                        checked = auraSyncEnabled,
+                        onCheckedChange = { enabled ->
+                            auraSyncEnabled = enabled
+                            UserPreferences.setAuraSyncEnabled(context, enabled)
+                        },
+                    )
+                }
+
+                if (lastSyncedDisplayMs > 0L) {
+                    val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSyncedDisplayMs))
+                    Text(tr("Last synced: %s", timeStr), fontSize = 12.sp, color = AuraOrangeAccent)
+                }
+                Text(
+                    "${userPlaylists.size} playlists • ${likedTracks.size} liked • ${followedArtists.size} followed",
+                    fontSize = 11.5.sp,
+                    color = AuraTextSecondary,
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            isSyncingAuraCore = true
+                            val res = AuraSyncManager.syncAll(context)
+                            if (auraCoreConnected) {
+                                AmcManager.fetchLibrarySummary(context).getOrNull()?.let { amcSummary = it }
+                            }
+                            isSyncingAuraCore = false
+                            auraCoreStatusMsg = res.getOrElse { it.message ?: tr("Sync failed.") }
+                        }
+                    },
+                    enabled = auraSyncEnabled && !isSyncingAuraCore && (auraCoreConnected || pairedPeers.isNotEmpty()),
+                    colors = ButtonDefaults.buttonColors(containerColor = AuraOrangeAccent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (isSyncingAuraCore) tr("Syncing…") else tr("Sync Now"), fontWeight = FontWeight.Bold, color = AuraOnAccent)
+                }
+                if (syncStatus.message.isNotBlank()) {
+                    Text(syncStatus.message, fontSize = 12.sp, color = AuraTextSecondary)
                 }
             }
         }

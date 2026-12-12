@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aura-backup",
+    "crates/aura-connect",
+    "crates/aura-core",
+    "crates/aura-db",
+    "crates/aura-guard",
+    "crates/aura-jarvis",
+    "crates/aura-media",
+    "crates/aura-sdk",
+    "crates/aura-smarthub",
+    "crates/aura-sync",
+    "crates/aura-web",
+]

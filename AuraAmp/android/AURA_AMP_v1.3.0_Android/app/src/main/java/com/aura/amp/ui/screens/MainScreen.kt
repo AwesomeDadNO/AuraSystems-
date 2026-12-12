@@ -44,6 +44,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import androidx.activity.compose.BackHandler
@@ -195,7 +198,30 @@ fun MainScreen() {
     }
 
     val showPlayerDock = showFullPlayer && currentTrack != null
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(showFullPlayer, showAboutScreen, detailStack.size, showFollowedArtistsScreen) {
+                var totalDragX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { totalDragX = 0f },
+                    onDragEnd = {
+                        if (totalDragX > 120f) {
+                            // Swipe Right -> Back
+                            when {
+                                showFullPlayer -> showFullPlayer = false
+                                showAboutScreen -> showAboutScreen = false
+                                detailStack.isNotEmpty() -> DetailNavigator.pop()
+                                showFollowedArtistsScreen -> showFollowedArtistsScreen = false
+                            }
+                        }
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        totalDragX += dragAmount
+                    }
+                )
+            }
+    ) {
         Scaffold(modifier = Modifier.fillMaxSize()) { paddingValues ->
             Box(
                 modifier = Modifier

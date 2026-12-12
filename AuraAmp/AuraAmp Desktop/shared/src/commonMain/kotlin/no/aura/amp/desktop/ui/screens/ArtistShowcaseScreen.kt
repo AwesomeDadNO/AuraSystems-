@@ -80,7 +80,7 @@ fun ArtistShowcaseScreen(
     artistName: String,
     audioSpec: String,
     isFollowing: Boolean,
-    newRelease: TrackItem,
+    newRelease: TrackItem?,
     popularTracks: List<TrackItem>,
     albums: List<AlbumItem>,
     currentTrackId: String,
@@ -156,26 +156,27 @@ fun ArtistShowcaseScreen(
                 .padding(start = 18.dp, top = 28.dp),
         ) {
             // 1. NEW RELEASE
-            Text(
-                text = t("NEW RELEASE"),
-                color = AuraColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.1.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            NewReleaseModule(
-                track = newRelease,
-                isPlaying = newRelease.id == currentTrackId && isPlaying,
-                onClick = { onPlayTrack(newRelease) },
-                modifier = Modifier.focusProperties {
-                    up = topCardsFocusRequester
-                    down = contentFocusRequester
-                    left = railFocusRequester
-                },
-            )
-
-            Spacer(Modifier.height(28.dp))
+            if (newRelease != null) {
+                Text(
+                    text = t("NEW RELEASE"),
+                    color = AuraColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.1.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                NewReleaseModule(
+                    track = newRelease,
+                    isPlaying = newRelease.id == currentTrackId && isPlaying,
+                    onClick = { onPlayTrack(newRelease) },
+                    modifier = Modifier.focusProperties {
+                        up = topCardsFocusRequester
+                        down = contentFocusRequester
+                        left = railFocusRequester
+                    },
+                )
+                Spacer(Modifier.height(28.dp))
+            }
 
             // 2. POPULAR SONGS (frameless table — no outer card box)
             Text(

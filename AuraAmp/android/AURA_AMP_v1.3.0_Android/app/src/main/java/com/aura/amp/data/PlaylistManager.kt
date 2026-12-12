@@ -251,12 +251,14 @@ object PlaylistManager {
         remoteTracks: List<Track>,
         profileId: String = UserPreferences.getAuraCoreProfileId(context)
     ): List<Track> {
+        val unlikedTombstones = AuraSyncStore.unlikedTrackIds(context, profileId)
+        val filteredRemote = remoteTracks.filterNot { it.id in unlikedTombstones }
         val known = syncedSet(context, syncedLikesKey(profileId))
-        val remoteIds = remoteTracks.map { it.id }.toSet()
+        val remoteIds = filteredRemote.map { it.id }.toSet()
         val existingById = _likedTracks.value.associateBy { it.id }
 
-        val localOnly = _likedTracks.value.filter { it.id !in remoteIds && it.id !in known }
-        val mergedRemote = remoteTracks.map { r ->
+        val localOnly = _likedTracks.value.filter { it.id !in remoteIds && it.id !in known && it.id !in unlikedTombstones }
+        val mergedRemote = filteredRemote.map { r ->
             existingById[r.id]?.let { l -> mergeTrackMetadata(l, r, liked = true) } ?: r.copy(isLiked = true)
         }
         val merged = (localOnly.map { it.copy(isLiked = true) } + mergedRemote).distinctBy { it.id }
@@ -265,6 +267,24 @@ object PlaylistManager {
         saveFavorites(context, merged)
         rememberSyncedSet(context, syncedLikesKey(profileId), merged.map { it.id }.toSet())
         return localOnly
+    }
+
+    fun removePlaylistsById(context: Context, deletedIds: Set<String>, profileId: String = UserPreferences.getAuraCoreProfileId(context)) {
+        if (deletedIds.isEmpty()) return
+        val currentLists = _userPlaylists.value
+        val nextLists = currentLists.filterNot { it.id in deletedIds }
+        if (nextLists.size != currentLists.size) {
+            _userPlaylists.value = nextLists
+            savePlaylists(context, nextLists)
+        }
+        val nextMap = _playlistTracks.value.toMutableMap()
+        var mapChanged = false
+        deletedIds.forEach { if (nextMap.remove(it) != null) mapChanged = true }
+        if (mapChanged) {
+            _playlistTracks.value = nextMap
+            savePlaylistTracks(context, nextMap)
+        }
+        rememberSyncedSet(context, syncedPlaylistsKey(profileId), syncedSet(context, syncedPlaylistsKey(profileId)) - deletedIds)
     }
 
     /**
@@ -280,15 +300,17 @@ object PlaylistManager {
         val knownPlaylists = syncedSet(context, syncedPlaylistsKey(profileId))
         val knownItems = syncedSet(context, syncedPlItemsKey(profileId))
 
-        val remoteIds = remotePlaylists.map { it.id }.toSet()
-        val currentLists = _userPlaylists.value
+        val deletedIds = AuraSyncStore.deletedPlaylistIds(context, profileId)
+        val filteredRemotePlaylists = remotePlaylists.filterNot { it.id in deletedIds }
+        val remoteIds = filteredRemotePlaylists.map { it.id }.toSet()
+        val currentLists = _userPlaylists.value.filterNot { it.id in deletedIds }
         val currentMap = _playlistTracks.value
 
         val unsentPlaylists = mutableListOf<Playlist>()
         val unsentItems = mutableListOf<Pair<String, Track>>()
 
-        val mergedLists = mutableListOf<Playlist>()
-        val mergedMap = mutableMapOf<String, List<Track>>()
+        val mergedLists = LinkedHashMap<String, Playlist>()
+        val mergedMap = LinkedHashMap<String, List<Track>>()
 
         // 1. Keep local-only playlists that AuraCore has never seen before (and queue them to push up)
         for (localPl in currentLists) {
@@ -298,7 +320,7 @@ object PlaylistManager {
                     trackCount = localTracks.size,
                     subtitle = localPl.subtitle.ifBlank { "${localTracks.size} ${if (localTracks.size == 1) "Song" else "Songs"}" }
                 )
-                mergedLists.add(plWithCount)
+                mergedLists[localPl.id] = plWithCount
                 mergedMap[localPl.id] = localTracks
                 unsentPlaylists.add(plWithCount)
                 localTracks.forEach { t -> unsentItems.add(localPl.id to t) }
@@ -307,7 +329,7 @@ object PlaylistManager {
 
         // 2. Merge playlists present on AuraCore
         val currentById = currentLists.associateBy { it.id }
-        for (remotePl in remotePlaylists) {
+        for (remotePl in filteredRemotePlaylists) {
             val localPl = currentById[remotePl.id]
             val localTracks = currentMap[remotePl.id] ?: emptyList()
             val localTracksById = localTracks.associateBy { it.id }
@@ -332,15 +354,16 @@ object PlaylistManager {
                 trackCount = finalTracks.size,
                 coverUrl = mergedCover
             )
-            mergedLists.add(mergedPl)
+            mergedLists[remotePl.id] = mergedPl
             mergedMap[remotePl.id] = finalTracks
         }
 
-        _userPlaylists.value = mergedLists
+        val finalLists = mergedLists.values.toList()
+        _userPlaylists.value = finalLists
         _playlistTracks.value = mergedMap
-        savePlaylists(context, mergedLists)
+        savePlaylists(context, finalLists)
         savePlaylistTracks(context, mergedMap)
-        rememberSyncedSet(context, syncedPlaylistsKey(profileId), mergedLists.map { it.id }.toSet())
+        rememberSyncedSet(context, syncedPlaylistsKey(profileId), finalLists.map { it.id }.toSet())
         val allItemKeys = buildSet {
             mergedMap.forEach { (plId, tracks) ->
                 tracks.forEach { t -> add("$plId|${t.id}") }

@@ -13,6 +13,7 @@ data class DiscoveredCoreServer(
     val serverName: String,
     val baseUrl: String,
     val apiVersion: Int = 1,
+    val tlsPin: String = "",
 )
 
 data class AuraMusicEngineStatus(
@@ -42,6 +43,11 @@ data class AuraCoreConnectionInfo(
     val tailnetAddress: String? = null,
     val tailnetConfigured: Boolean = false,
     val tailnetEnabled: Boolean = true,
+    val connectionState: String = "DISCONNECTED",
+    val certEpoch: Long = 0L,
+    val certNotAfterUnix: Long = 0L,
+    val rePairRequired: Boolean = false,
+    val deviceIdentityPin: String = "",
 )
 
 data class AuraCorePlaylist(
@@ -66,6 +72,13 @@ data class MusicVideoItem(
     val artwork: ArtworkPalette,
 )
 
+data class PagedAuraCoreTracks(
+    val tracks: List<TrackItem>,
+    val total: Int,
+    val offset: Int,
+    val limit: Int,
+)
+
 data class AuraCoreLibraryData(
     val tracks: List<TrackItem>,
     val albums: List<AlbumItem>,
@@ -75,6 +88,10 @@ data class AuraCoreLibraryData(
     val followedArtists: List<FollowedArtist>,
     val remoteProfiles: List<UserProfile>,
     val musicVideos: List<MusicVideoItem> = emptyList(),
+    val artists: List<no.aura.amp.desktop.model.ArtistSummary> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val serverUnavailable: Boolean = false,
+    val deletedPlaylistIds: Set<String> = emptySet(),
     val connectionInfo: AuraCoreConnectionInfo,
 )
 
@@ -88,11 +105,18 @@ interface AuraCoreRepository {
         code: String,
         deviceName: String = "AuraAmp Desktop",
     ): Result<AuraCoreConnectionInfo>
+    suspend fun reconnect(): Result<AuraCoreConnectionInfo> = Result.success(connectionInfo.value)
     suspend fun ensureAuraGuard(): Boolean = false
     suspend fun refreshTailnet(manual: Boolean = false) {}
     suspend fun turnOffTailnet() {}
     suspend fun setAuraGuardWanted(enabled: Boolean): Boolean = false
     suspend fun loadLibrary(): Result<AuraCoreLibraryData>
+    suspend fun fetchTracksPage(
+        query: String = "",
+        genre: String = "",
+        limit: Int = 100,
+        offset: Int = 0,
+    ): Result<PagedAuraCoreTracks> = Result.success(PagedAuraCoreTracks(emptyList(), 0, offset, limit))
     fun isLiveProxyUrl(url: String): Boolean = false
     suspend fun resolveTrackStreamUrl(track: TrackItem): String = track.streamUrl
     suspend fun search(query: String): Result<List<TrackItem>>
@@ -105,6 +129,15 @@ interface AuraCoreRepository {
     suspend fun syncProfile(profile: UserProfile)
     suspend fun pushSnapshot(snapshot: AuraSnapshot): Boolean = false
     suspend fun pullSnapshot(): AuraSnapshot? = null
+    suspend fun reconcileSync(): Result<Unit> = Result.success(Unit)
+    fun setSyncEnabled(enabled: Boolean) = Unit
+    fun recordSyncOutcome(
+        likesCount: Int,
+        playlistsCount: Int,
+        followedCount: Int,
+        statusMessage: String,
+        errorMessage: String? = null,
+    ) = Unit
     suspend fun createSystemBackup(snapshot: AuraSnapshot): Result<String> = Result.failure(UnsupportedOperationException("Not connected"))
     suspend fun observeEvents(onLibraryUpdated: () -> Unit)
     suspend fun unpair()

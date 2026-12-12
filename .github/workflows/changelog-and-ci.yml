@@ -1,0 +1,63 @@
+name: Changelog Enforcement & AuraServer CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  changelog-validation:
+    name: Enforce CHANGELOG.md Update
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Verify Keep a Changelog update
+        shell: bash
+        env:
+          SKIP_CHANGELOG: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          chmod +x scripts/verify-changelog.sh
+          ./scripts/verify-changelog.sh --base "origin/${GITHUB_BASE_REF:-main}"
+
+  auraserver-rust-quality:
+    name: AuraServer Rust Format, Clippy & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AuraServer
+
+      - name: Format check
+        working-directory: AuraServer
+        run: cargo fmt --all -- --check
+
+      - name: Workspace check
+        working-directory: AuraServer
+        run: cargo check --workspace --all-targets
+
+      - name: Clippy lints
+        working-directory: AuraServer
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        working-directory: AuraServer
+        run: cargo test --workspace

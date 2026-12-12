@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import com.aura.amp.data.AndroidSecureVault
 import com.aura.amp.data.LocalAudioManager
 import com.aura.amp.data.UserPreferences
 import com.aura.amp.i18n.tr
@@ -18,10 +19,12 @@ import com.aura.amp.ui.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import no.aura.connect.AuraConnectNode
 import no.aura.connect.handoff.AndroidLocalHandoffProvider
 import no.aura.connect.handoff.LocalHandoffProvider
@@ -47,10 +50,13 @@ import no.aura.connect.modules.speaker.AuraSpeakerModule
 import no.aura.connect.modules.sync.AuraSyncModule
 import no.aura.connect.modules.sync.ProfileBundle
 import no.aura.connect.storage.LocalSecureStorage
+import no.aura.connect.storage.SecureStorage
 import no.aura.connect.transport.DiscoveryProvider
+import no.aura.sdk.AuraSdkBridge
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Unified AuraConnect controller & receiver hub for AuraAmp Android.
@@ -102,6 +108,7 @@ object AuraConnectManager {
         val name: String,
         val device: Device,
         val type: String = Platform.ANDROID_TV.name,
+        val isConnected: Boolean = false,
     )
 
     private const val PREFS = "aura_connect_v1"
@@ -160,6 +167,12 @@ object AuraConnectManager {
     private val _pairedTvs = MutableStateFlow<List<PairedTv>>(emptyList())
     val pairedTvs: StateFlow<List<PairedTv>> = _pairedTvs.asStateFlow()
 
+    private val _pairingCode = MutableStateFlow<String?>(null)
+    val pairingCode: StateFlow<String?> = _pairingCode.asStateFlow()
+
+    private val _localEndpoint = MutableStateFlow<String?>(null)
+    val localEndpoint: StateFlow<String?> = _localEndpoint.asStateFlow()
+
     private val _showRemote = MutableStateFlow(false)
     val showRemote: StateFlow<Boolean> = _showRemote.asStateFlow()
     fun openRemote() { _showRemote.value = true }
@@ -178,6 +191,64 @@ object AuraConnectManager {
     private val castTracks = ConcurrentHashMap<String, Track>()
     @Volatile private var keepScanning = false
     private var networkCallbackRegistered = false
+    private val reconnectLock = Mutex()
+    private val userDisconnected = AtomicBoolean(false)
+
+    private class AndroidVaultSecureStorage(
+        private val context: Context,
+        private val legacy: LocalSecureStorage,
+    ) : SecureStorage {
+        private val keyPrefix = "ac_amp_node:"
+        private val indexKey = "${keyPrefix}__keys__"
+        private val lock = Any()
+
+        init {
+            // Migrate any pre-P2.2 plaintext LocalSecureStorage keys into AndroidKeyStore-backed vault.
+            synchronized(lock) {
+                val legacyKeys = legacy.keys()
+                if (legacyKeys.isNotEmpty()) {
+                    val existing = loadIndex().toMutableSet()
+                    for (k in legacyKeys) {
+                        val v = legacy.get(k) ?: continue
+                        if (AndroidSecureVault.get(context, keyPrefix + k) == null) {
+                            AndroidSecureVault.put(context, keyPrefix + k, v)
+                        }
+                        existing.add(k)
+                    }
+                    saveIndex(existing)
+                }
+            }
+        }
+
+        private fun loadIndex(): Set<String> =
+            AndroidSecureVault.get(context, indexKey)
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
+
+        private fun saveIndex(keys: Set<String>) {
+            AndroidSecureVault.put(context, indexKey, keys.joinToString("\n"))
+        }
+
+        override fun get(key: String): String? = synchronized(lock) {
+            AndroidSecureVault.get(context, keyPrefix + key)
+        }
+
+        override fun put(key: String, value: String) = synchronized(lock) {
+            AndroidSecureVault.put(context, keyPrefix + key, value)
+            val updated = loadIndex() + key
+            saveIndex(updated)
+        }
+
+        override fun remove(key: String) = synchronized(lock) {
+            AndroidSecureVault.remove(context, keyPrefix + key)
+            saveIndex(loadIndex() - key)
+        }
+
+        override fun keys(): Set<String> = synchronized(lock) { loadIndex() }
+    }
 
     fun init(context: Context) {
         if (app != null) return
@@ -191,7 +262,8 @@ object AuraConnectManager {
             }
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() }?.let { "AuraAmp ($it)" } ?: "AuraAmp Phone"
 
-        val storage = LocalSecureStorage(namespace = "auraconnect_amp_phone")
+        val legacyStorage = LocalSecureStorage(namespace = "auraconnect_amp_phone")
+        val storage: SecureStorage = AndroidVaultSecureStorage(appCtx, legacyStorage)
         val handoff = AndroidLocalHandoffProvider(
             context = appCtx,
             displayNameOverride = "AuraAmp",
@@ -213,7 +285,22 @@ object AuraConnectManager {
             handoff = handoff,
         )
 
-        val sync = AuraSyncModule(handoffProvider = handoff)
+        val sync = AuraSyncModule(
+            activeProfileIdProvider = {
+                UserPreferences.getAuraCoreProfileId(appCtx).ifBlank { "p_admin" }
+            },
+            handoffProvider = handoff,
+            onBundleApplied = { bundle ->
+                scope.launch {
+                    com.aura.amp.repository.AuraSyncManager.applyPeerBundle(appCtx, bundle)
+                }
+            },
+            onSnapshotApplied = { snap ->
+                scope.launch {
+                    com.aura.amp.repository.AuraSyncManager.applyPeerSnapshot(appCtx, snap)
+                }
+            },
+        )
         val play = AuraPlayModule(
             isReceiver = true,
             isController = true,
@@ -265,6 +352,18 @@ object AuraConnectManager {
         AuraPlayReceiver.start(deviceId, play)
 
         connectNode.start()
+        scope.launch {
+            runCatching {
+                connectNode.sessionState.collect {
+                    if (_localEndpoint.value == null) {
+                        localLanIpv4()?.let { ip ->
+                            _localEndpoint.value = "$ip:${NodeEndpoint.DEFAULT_PORT}"
+                        }
+                    }
+                }
+            }
+        }
+        acquireMulticastLock(appCtx)
 
         // Observe discovered LAN/Tailscale nodes
         scope.launch {
@@ -281,8 +380,21 @@ object AuraConnectManager {
                         )
                     }
                 val merged = LinkedHashMap<String, Device>()
-                discovered.forEach { merged["${it.host}:${it.port}"] = it }
-                manualDevices.values.forEach { merged.putIfAbsent("${it.host}:${it.port}", it) }
+                fun putPreferred(dev: Device) {
+                    val key = dev.deviceId?.takeIf { it.isNotBlank() } ?: "${dev.host}:${dev.port}"
+                    val existing = merged[key]
+                    if (existing == null) {
+                        merged[key] = dev
+                    } else {
+                        val curUrl = "https://${existing.host}:${existing.port}"
+                        val candUrl = "https://${dev.host}:${dev.port}"
+                        if (AuraSdkBridge.prioritizeEndpoints(listOf(curUrl, candUrl)).firstOrNull() == candUrl) {
+                            merged[key] = dev
+                        }
+                    }
+                }
+                discovered.forEach(::putPreferred)
+                manualDevices.values.forEach(::putPreferred)
                 main.post {
                     _devices.value = merged.values.toList()
                     autoSelect()
@@ -290,27 +402,33 @@ object AuraConnectManager {
             }
         }
 
-        // Observe paired peers
-        scope.launch {
-            connectNode.pairedPeers.collect { peers ->
-                val list = peers
-                    .filter { it.device.role != NodeRole.CORE && it.device.id != deviceId }
-                    .map { peer ->
-                        val ep = peer.lastEndpoint
-                        val host = ep?.host.orEmpty()
-                        val port = ep?.port ?: NodeEndpoint.DEFAULT_PORT
-                        PairedTv(
-                            deviceId = peer.device.id,
-                            name = peer.device.name,
-                            device = Device(peer.device.name, host, port, peer.device.id, peer.device.platform),
-                            type = peer.device.platform.name,
-                        )
-                    }
-                main.post { _pairedTvs.value = list }
-                runCatching {
-                    handoff.publishLocalSnapshot(com.aura.amp.repository.AuraSyncManager.buildLocalHandoffSnapshot(appCtx))
+        // Observe paired & live connected peers
+        suspend fun updatePairedPeersUi(peers: List<no.aura.connect.model.PairedPeer>) {
+            val connectedIds = connectNode.connectedPeers.value.map { it.device.id }.toSet()
+            val list = peers
+                .filter { it.device.role != NodeRole.CORE && it.device.id != deviceId }
+                .map { peer ->
+                    val ep = peer.lastEndpoint
+                    val host = ep?.host.orEmpty()
+                    val port = ep?.port ?: NodeEndpoint.DEFAULT_PORT
+                    PairedTv(
+                        deviceId = peer.device.id,
+                        name = peer.device.name,
+                        device = Device(peer.device.name, host, port, peer.device.id, peer.device.platform),
+                        type = peer.device.platform.name,
+                        isConnected = peer.device.id in connectedIds,
+                    )
                 }
+            main.post { _pairedTvs.value = list }
+            runCatching {
+                handoff.publishLocalSnapshot(com.aura.amp.repository.AuraSyncManager.buildLocalHandoffSnapshot(appCtx))
             }
+        }
+        scope.launch {
+            connectNode.pairedPeers.collect { peers -> updatePairedPeersUi(peers) }
+        }
+        scope.launch {
+            connectNode.connectedPeers.collect { updatePairedPeersUi(connectNode.pairedPeers.value) }
         }
         scope.launch {
             runCatching {
@@ -409,10 +527,23 @@ object AuraConnectManager {
 
     private fun recoverConnection() {
         val id = connectedDeviceId ?: return
+        if (userDisconnected.get()) return
         scope.launch {
-            runCatching { mediaServer.restart() }
-            node?.connectToPairedPeer(id)
-            playModule?.requestState(id)?.let { st -> main.post { applyPlaybackState(st) } }
+            if (!reconnectLock.tryLock()) return@launch
+            try {
+                runCatching { mediaServer.restart() }
+                for (attempt in 0 until 3) {
+                    if (userDisconnected.get() || connectedDeviceId != id) return@launch
+                    val res = node?.connectToPairedPeer(id)
+                    if (res?.isSuccess == true) {
+                        playModule?.requestState(id)?.let { st -> main.post { applyPlaybackState(st) } }
+                        return@launch
+                    }
+                    delay(AuraSdkBridge.nextReconnectDelayMs(attempt, 500L, 15_000L))
+                }
+            } finally {
+                reconnectLock.unlock()
+            }
         }
     }
 
@@ -444,6 +575,7 @@ object AuraConnectManager {
 
     fun playOn(tv: PairedTv) {
         if (connectedDeviceId == tv.deviceId) return
+        userDisconnected.set(false)
         if (connectedDeviceId != null) playOnPhone(handBack = false)
         _message.value = tr("Connecting to %s …", tv.name)
         scope.launch {
@@ -477,6 +609,7 @@ object AuraConnectManager {
 
     fun playOnPhone(handBack: Boolean = true) {
         val id = connectedDeviceId ?: return
+        userDisconnected.set(true)
         val state = _remote.value
         val handOver = if (handBack && state != null) handBackQueue(state) else null
         if (handBack) {
@@ -503,8 +636,75 @@ object AuraConnectManager {
         _message.value = tr("Forgot %s", tv.name)
     }
 
-    fun scan() {
-        if (_connectedTo.value != null) return
+    fun openPairingWindow() {
+        val connectNode = node ?: return
+        val session = connectNode.startPairingSession()
+        val ip = localLanIpv4()
+        if (!ip.isNullOrBlank()) {
+            _localEndpoint.value = "$ip:${NodeEndpoint.DEFAULT_PORT}"
+        }
+        _pairingCode.value = session.pin
+        val ep = _localEndpoint.value.orEmpty()
+        _message.value = if (ep.isNotBlank()) tr("Pairing code: %s • %s", session.pin, ep) else tr("Pairing code: %s", session.pin)
+    }
+
+    fun closePairingWindow() {
+        _pairingCode.value = null
+    }
+
+    suspend fun syncWithPairedPeers(): Result<Int> {
+        val ctx = app ?: return Result.failure(IllegalStateException("AuraConnect not initialized"))
+        val connectNode = node ?: return Result.failure(IllegalStateException("AuraConnect not initialized"))
+        val mod = syncModule ?: return Result.failure(IllegalStateException("AuraSync module missing"))
+        val peers = _pairedTvs.value
+        if (peers.isEmpty()) return Result.success(0)
+        val snap = com.aura.amp.repository.AuraSyncManager.buildLocalHandoffSnapshot(ctx)
+        var syncedCount = 0
+        var lastError: Throwable? = null
+        for (peer in peers) {
+            val connected = connectNode.connectedPeers.value.any { it.device.id == peer.deviceId } ||
+                connectNode.connectToPairedPeer(peer.deviceId).onFailure { lastError = it }.isSuccess
+            if (!connected) continue
+            mod.pushSnapshot(snap)
+            val pulled = mod.pullSnapshot(peer.deviceId)
+            if (pulled != null) {
+                com.aura.amp.repository.AuraSyncManager.applyPeerSnapshot(ctx, pulled)
+            }
+            syncedCount++
+        }
+        return if (syncedCount > 0 || lastError == null) {
+            Result.success(syncedCount)
+        } else {
+            Result.failure(lastError ?: IllegalStateException("No paired device responded"))
+        }
+    }
+
+    @Volatile private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+
+    private fun acquireMulticastLock(context: Context) {
+        if (multicastLock?.isHeld == true) return
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            multicastLock = wm?.createMulticastLock("AuraAmpConnect")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun localLanIpv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback && !it.isVirtual }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<java.net.Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    fun scan(forceFromSettings: Boolean = false) {
+        app?.let(::acquireMulticastLock)
+        node?.triggerDiscoveryScan()
+        if (_connectedTo.value != null && !forceFromSettings) return
         _phase.value = Phase.SCANNING
         _message.value = tr("Searching for AURA devices…")
         autoSelect()
@@ -559,6 +759,7 @@ object AuraConnectManager {
             return
         }
         keepScanning = false
+        userDisconnected.set(false)
         _selected.value = device
         _phase.value = Phase.CONNECTING
         _message.value = tr("Connecting to %s…", device.name)
@@ -652,6 +853,8 @@ object AuraConnectManager {
     }
 
     fun removeFromQueue(index: Int) = sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_REMOVE, fromIndex = index))
+    fun moveInQueue(fromIndex: Int, toIndex: Int) =
+        sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_MOVE, fromIndex = fromIndex, toIndex = toIndex))
     fun clearUpcoming() = sendPlayCommand(PlayCommand(action = PlayAction.QUEUE_CLEAR))
 
     private fun sendPlayCommand(cmd: PlayCommand): Boolean {

@@ -6342,9 +6342,9 @@
     "semantic_hash": ""
   },
   "AuraReleases/README.md": {
-    "mtime": 1796638047.9629369,
-    "seen": 1796639095.194975,
-    "ast_hash": "a507dcb077d4dd9c0a9e5fb92c98c948",
+    "mtime": 1796640796.6339273,
+    "seen": 1796642965.207787,
+    "ast_hash": "50009c07a34be5db072588bbb62ba09b",
     "semantic_hash": ""
   },
   "AuraWeb/index.html": {
@@ -6849,6 +6849,36 @@
     "mtime": 1796633724.2142236,
     "seen": 1796639095.1948779,
     "ast_hash": "d03d0581bce672755d7aad8941c51345",
+    "semantic_hash": ""
+  },
+  "AuraConnect/src/commonMain/kotlin/no/aura/connect/identity/AuraIdentityManager.kt": {
+    "mtime": 1796640459.4959412,
+    "seen": 1796642965.2075891,
+    "ast_hash": "5d8c12efb314fcab694fbbbd8ef006b6",
+    "semantic_hash": ""
+  },
+  "AuraConnect/src/commonMain/kotlin/no/aura/connect/identity/LocalUserIdentity.kt": {
+    "mtime": 1796640441.0978582,
+    "seen": 1796642965.2075908,
+    "ast_hash": "f83922b2cafee76f042010716a39cd67",
+    "semantic_hash": ""
+  },
+  "AuraConnect/src/commonMain/kotlin/no/aura/connect/identity/UniversalEndpointProfile.kt": {
+    "mtime": 1796640453.8755784,
+    "seen": 1796642965.207592,
+    "ast_hash": "aa323fe2852eb92efbbf149bc3190186",
+    "semantic_hash": ""
+  },
+  "AuraConnect/src/commonMain/kotlin/no/aura/connect/sync/ScopeRegistry.kt": {
+    "mtime": 1796640446.6848395,
+    "seen": 1796642965.207615,
+    "ast_hash": "d4cfacdbfa2515d789643d5754c791e8",
+    "semantic_hash": ""
+  },
+  "AuraConnect/src/commonTest/kotlin/no/aura/connect/FoundationCoreTest.kt": {
+    "mtime": 1796640467.7833428,
+    "seen": 1796642965.207642,
+    "ast_hash": "ea5c99d0a1890167ff616733582c670c",
     "semantic_hash": ""
   },
   "AuraCompanion/AuraCore/matter/package-lock.json": {

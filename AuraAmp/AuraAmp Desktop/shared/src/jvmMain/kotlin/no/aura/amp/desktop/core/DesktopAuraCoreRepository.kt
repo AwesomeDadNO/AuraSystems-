@@ -1,7 +1,6 @@
 package no.aura.amp.desktop.core
 
 import no.aura.connect.pairing.AuraApp
-import no.aura.connect.pairing.DesktopCoreBroker
 import no.aura.connect.pairing.SiblingRegistration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -43,7 +42,7 @@ import java.net.URLEncoder
 /**
  * Desktop port of AuraAmp Android's AmcManager + AuraSyncManager + AuraMusicEngine client:
  *  - UDP LAN server discovery (`AURA-DISCOVER|1` on port 47132)
- *  - 6-digit pairing via `POST /api/link/claim` with automatic TLS-pinned HTTPS upgrade (`AuraCoreTls`)
+ *  - 6-digit pairing via `POST /api/v1/link/claim` with automatic TLS-pinned HTTPS upgrade (`AuraCoreTls`)
  *  - AuraMusicEngine status (`/api/music/status`), live SSE events (`/api/events`), FLAC streams, albums & search
  *  - Unified AuraConnect Snapshot sync (`/api/auraconnect/snapshot`, `/api/auraconnect/stream`)
  *  - Shared AuraBox / AuraCore profiles (`/api/v1/profiles`)
@@ -53,13 +52,70 @@ class DesktopAuraCoreRepository(
     private val guardEndpoint: AuraGuardEndpoint? = null,
     private val guardedHello: (suspend (token: String, fingerprint: String) -> String?)? = null,
     private val tailnet: no.aura.connect.tailnet.AppTailnet? = null,
-    private val sharedCoreProfiles: no.aura.connect.pairing.SharedCoreProfileStore? = null,
-    private val siblingBroker: DesktopCoreBroker? = null,
+    private val sharedCoreProfiles: SharedCoreProfileProvider? = null,
+    private val siblingBroker: CoreSiblingBrokerProvider? = null,
+    val syncEngine: DesktopAuraSyncEngine = DesktopAuraSyncEngine(),
 ) : AuraCoreRepository {
 
-    private val _connectionInfo = MutableStateFlow(loadSavedInfo())
+    private val _connectionInfo = MutableStateFlow(migrateAndLoadSavedInfo())
 
     init { publishCoreProfile() }
+
+    private fun migrateAndLoadSavedInfo(): AuraCoreConnectionInfo {
+        migrateSavedTrustState()
+        return loadSavedInfo()
+    }
+
+    /**
+     * Migrates previously paired trusted server state safely:
+     * - Preserves valid `https://` + 44-char SPKI pin + token pairings.
+     * - Rejects legacy cleartext `http://` or unpinned entries and requires explicit re-pairing.
+     */
+    fun migrateSavedTrustState(): Boolean {
+        val url = vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()
+        val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        if (url.isBlank() && token.isBlank()) return true
+        val compatible = url.startsWith("https://", ignoreCase = true) &&
+            AuraCoreTls.validPin(pin) && token.isNotBlank()
+        if (compatible) {
+            vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "false")
+            if (vault.get(AuraCoreTls.KEY_CONN_STATE).isNullOrBlank()) {
+                vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.CONNECTED.name)
+            }
+            return true
+        }
+        vault.remove(AuraCoreTls.KEY_ACCESS_TOKEN)
+        vault.remove(AuraCoreTls.KEY_CERT_DER_B64)
+        vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "true")
+        vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.REVOKED.name)
+        return false
+    }
+
+    fun ensureDeviceIdentity(): no.aura.sdk.SdkDeviceIdentity {
+        val existingPkcs8 = vault.get(AuraCoreTls.KEY_DEVICE_PKCS8).orEmpty()
+        val existingSpki = vault.get(AuraCoreTls.KEY_DEVICE_SPKI).orEmpty()
+        val existingPin = vault.get(AuraCoreTls.KEY_DEVICE_PIN).orEmpty()
+        if (existingPkcs8.isNotBlank() && existingSpki.isNotBlank() && AuraCoreTls.validPin(existingPin)) {
+            return no.aura.sdk.SdkDeviceIdentity(existingPkcs8, existingSpki, existingPin)
+        }
+        val generated = no.aura.sdk.AuraSdkBridge.generateDeviceIdentity().getOrThrow()
+        vault.put(AuraCoreTls.KEY_DEVICE_PKCS8, generated.pkcs8Base64)
+        vault.put(AuraCoreTls.KEY_DEVICE_SPKI, generated.publicKeySpkiBase64)
+        vault.put(AuraCoreTls.KEY_DEVICE_PIN, generated.spkiPin)
+        if (vault.get(AuraCoreTls.KEY_DEVICE_ID).isNullOrBlank()) {
+            vault.put(AuraCoreTls.KEY_DEVICE_ID, "auraamp_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12))
+        }
+        return generated
+    }
+
+    private fun getOrCreateDeviceId(): String {
+        ensureDeviceIdentity()
+        return vault.get(AuraCoreTls.KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
+            ?: ("auraamp_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)).also {
+                vault.put(AuraCoreTls.KEY_DEVICE_ID, it)
+            }
+    }
 
     private fun publishCoreProfile() {
         val store = sharedCoreProfiles ?: return
@@ -75,8 +131,44 @@ class DesktopAuraCoreRepository(
     }
     override val connectionInfo: StateFlow<AuraCoreConnectionInfo> = _connectionInfo.asStateFlow()
 
-    private val _syncSnapshot = MutableStateFlow(AuraSyncSnapshot())
+    private val _syncSnapshot = MutableStateFlow(
+        AuraSyncSnapshot(
+            enabled = vault.get("aurasync.enabled") != "false",
+            lastSyncedMs = vault.get("aurasync.lastSyncedMs")?.toLongOrNull() ?: 0L,
+        )
+    )
     override val syncSnapshot: StateFlow<AuraSyncSnapshot> = _syncSnapshot.asStateFlow()
+
+    override fun setSyncEnabled(enabled: Boolean) {
+        vault.put("aurasync.enabled", enabled.toString())
+        _syncSnapshot.value = _syncSnapshot.value.copy(
+            enabled = enabled,
+            statusMessage = if (enabled) "AuraSync er aktivert" else "AuraSync er slått av",
+            errorMessage = null,
+        )
+    }
+
+    override fun recordSyncOutcome(
+        likesCount: Int,
+        playlistsCount: Int,
+        followedCount: Int,
+        statusMessage: String,
+        errorMessage: String?,
+    ) {
+        val now = System.currentTimeMillis()
+        if (errorMessage == null) {
+            vault.put("aurasync.lastSyncedMs", now.toString())
+        }
+        _syncSnapshot.value = _syncSnapshot.value.copy(
+            active = errorMessage == null,
+            lastSyncedMs = if (errorMessage == null) now else _syncSnapshot.value.lastSyncedMs,
+            likesCount = likesCount,
+            playlistsCount = playlistsCount,
+            followedCount = followedCount,
+            statusMessage = statusMessage,
+            errorMessage = errorMessage,
+        )
+    }
 
     @Volatile private var activeSyncProfileId: String = "p_admin"
 
@@ -96,25 +188,38 @@ class DesktopAuraCoreRepository(
         val name = vault.get(AuraCoreTls.KEY_SERVER_NAME).orEmpty()
         val id = vault.get(AuraCoreTls.KEY_SERVER_ID).orEmpty()
         val plain = vault.get(AuraCoreTls.KEY_PLAIN_URL).orEmpty()
-        val connected = url.isNotBlank() && token.isNotBlank()
+        val repair = vault.get(AuraCoreTls.KEY_REPAIR_REQUIRED) == "true"
+        val epoch = vault.get(AuraCoreTls.KEY_CERT_EPOCH)?.toLongOrNull() ?: 0L
+        val notAfter = vault.get(AuraCoreTls.KEY_CERT_NOT_AFTER)?.toLongOrNull() ?: 0L
+        val devicePin = vault.get(AuraCoreTls.KEY_DEVICE_PIN).orEmpty()
+        val connected = !repair && url.startsWith("https://", ignoreCase = true) &&
+            AuraCoreTls.validPin(pin) && token.isNotBlank()
+        val connState = vault.get(AuraCoreTls.KEY_CONN_STATE)
+            ?.takeIf { it.isNotBlank() }
+            ?: if (connected) no.aura.sdk.SdkConnectionState.CONNECTED.name else no.aura.sdk.SdkConnectionState.DISCONNECTED.name
         return AuraCoreConnectionInfo(
             connected = connected,
             serverId = id,
             serverName = name.ifBlank { if (connected) "AuraCore" else "" },
             baseUrl = url,
             plainUrl = plain,
-            tlsPinned = pin.isNotBlank(),
-            guardAvailable = guardEndpoint != null && connected && pin.isNotBlank(),
+            tlsPinned = AuraCoreTls.validPin(pin),
+            guardAvailable = guardEndpoint != null && connected && AuraCoreTls.validPin(pin),
             guardActive = guardWanted() && vault.get(guardVaultKey(id, pin)) != null,
             guardWanted = guardWanted(),
             tailnetStatus = tailnet?.status?.value.orEmpty(),
             tailnetAddress = tailnet?.connectedAddress,
             tailnetConfigured = tailnet?.configured == true,
             tailnetEnabled = tailnet?.enabled != false,
-            statusMessage = if (connected) {
-                if (pin.isNotBlank()) "Tilkoblet (TLS-pinned HTTPS)" else "Tilkoblet AuraCore"
-            } else {
-                "Ikke tilkoblet AuraCore / AuraMusicEngine"
+            connectionState = connState,
+            certEpoch = epoch,
+            certNotAfterUnix = notAfter,
+            rePairRequired = repair,
+            deviceIdentityPin = devicePin,
+            statusMessage = when {
+                repair -> "Krever ny sikker paring"
+                connected -> "Tilkoblet (TLS-pinned HTTPS)"
+                else -> "Ikke tilkoblet AuraCore / AuraMusicEngine"
             },
         )
     }
@@ -147,24 +252,49 @@ class DesktopAuraCoreRepository(
             targets.forEach { addr ->
                 runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
             }
+            runCatching {
+                kotlinx.coroutines.delay(350)
+                targets.forEach { addr ->
+                    runCatching { socket.send(DatagramPacket(probe, probe.size, addr, DISCOVERY_PORT)) }
+                }
+            }
 
-            val buffer = ByteArray(2048)
+            val buffer = ByteArray(4096)
             val startMs = System.currentTimeMillis()
             while (System.currentTimeMillis() - startMs < timeoutMs) {
                 try {
                     val recv = DatagramPacket(buffer, buffer.size)
                     socket.receive(recv)
                     val msg = String(recv.data, 0, recv.length, Charsets.UTF_8).trim()
-                    val parts = msg.split("|")
-                    if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
-                        val apiVer = parts[1].toIntOrNull() ?: 1
-                        val serverId = parts[2]
-                        val serverName = parts[3]
-                        val port = parts[5].toIntOrNull() ?: 8989
-                        val ip = recv.address.hostAddress ?: continue
-                        val baseUrl = "http://$ip:$port"
-                        if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
-                            servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer))
+                    val ip = recv.address.hostAddress ?: continue
+                    if (msg.startsWith("{")) {
+                        runCatching {
+                            val obj = JSONObject(msg)
+                            val type = obj.optString("type").uppercase()
+                            if (type == "CORE" || type == "SERVER") {
+                                val serverId = obj.optString("server_id").takeIf { it.isNotBlank() } ?: return@runCatching
+                                val serverName = obj.optString("server_name").takeIf { it.isNotBlank() } ?: "AuraServer"
+                                val apiVer = obj.optInt("api", 1)
+                                val httpsPort = obj.optInt("https_port", obj.optInt("port", 8443)).takeIf { it in 1..65535 } ?: 8443
+                                val pin = obj.optString("pin", "").trim()
+                                val literal = if (':' in ip && !ip.startsWith("[")) "[$ip]" else ip
+                                val baseUrl = "https://$literal:$httpsPort"
+                                if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                    servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer, pin))
+                                }
+                            }
+                        }
+                    } else {
+                        val parts = msg.split("|")
+                        if (parts.size >= 6 && parts[0] == "AURA-HERE" && (parts[4] == "SERVER" || parts[4] == "CORE")) {
+                            val apiVer = parts[1].toIntOrNull() ?: 1
+                            val serverId = parts[2]
+                            val serverName = parts[3]
+                            val port = parts[5].toIntOrNull() ?: 8989
+                            val baseUrl = "http://$ip:$port"
+                            if (servers.none { it.serverId == serverId || it.baseUrl == baseUrl }) {
+                                servers.add(DiscoveredCoreServer(serverId, serverName, baseUrl, apiVer))
+                            }
                         }
                     }
                 } catch (_: SocketTimeoutException) {
@@ -174,7 +304,10 @@ class DesktopAuraCoreRepository(
         } finally {
             runCatching { socket?.close() }
         }
-        servers
+        val rankedUrls = no.aura.sdk.AuraSdkBridge.prioritizeEndpoints(servers.map { it.baseUrl })
+        val orderMap = rankedUrls.withIndex().associate { (i, u) -> u.trimEnd('/') to i }
+        servers.distinctBy { it.serverId }
+            .sortedBy { orderMap[it.baseUrl.trimEnd('/')] ?: Int.MAX_VALUE }
     }
 
     override suspend fun claimCode(
@@ -184,23 +317,42 @@ class DesktopAuraCoreRepository(
     ): Result<AuraCoreConnectionInfo> = withContext(Dispatchers.IO) {
         try {
             val normalizedInput = normalizeBaseUrl(baseUrl)
-            if (normalizedInput.isBlank()) return@withContext Result.failure(Exception("Oppgi serveradresse (f.eks. http://192.168.1.10:8989)."))
+            if (normalizedInput.isBlank()) return@withContext Result.failure(Exception("Oppgi serveradresse (f.eks. https://192.168.10.248:8443 eller Tailscale-navn)."))
             val cleanCode = code.trim().replace(Regex("[^0-9]"), "")
             if (cleanCode.length != 6) return@withContext Result.failure(Exception("Paringskoden må bestå av 6 sifre."))
 
             val twin = AuraCoreTls.encryptedTwin(normalizedInput)
             val cleanUrl = twin?.url ?: normalizedInput
+            val requiredPin = twin?.pin ?: vault.get(AuraCoreTls.KEY_TLS_PIN)?.takeIf {
+                AuraCoreTls.sameOrigin(runCatching { URI(vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()) }.getOrNull() ?: URI("http://invalid.invalid"), URI(cleanUrl))
+            }.orEmpty()
+            if (!cleanUrl.startsWith("https://", ignoreCase = true) || !AuraCoreTls.validPin(requiredPin)) {
+                return@withContext Result.failure(Exception("Kunne ikke verifisere AuraServer HTTPS/TLS-pin på $normalizedInput. Sjekk IP/port (standard 8443) eller Tailscale-tilkobling."))
+            }
 
-            val body = JSONObject().apply {
+            val identity = ensureDeviceIdentity()
+            val devId = getOrCreateDeviceId()
+            val devName = deviceName.ifBlank { DesktopStorage.deviceName }
+            val sdkReq = no.aura.sdk.AuraSdkBridge.buildClaimRequest(
+                baseUrl = cleanUrl,
+                code = cleanCode,
+                deviceId = devId,
+                name = devName,
+                deviceType = "DESKTOP",
+                publicKeySpkiBase64 = identity.publicKeySpkiBase64,
+            ).getOrThrow()
+
+            val body = JSONObject(sdkReq.bodyJson ?: "{}").apply {
                 put("application", "auraamp")
                 put("code", cleanCode)
-                put("device_id", "auraamp_" + (System.currentTimeMillis() % 1000000))
-                put("name", deviceName.ifBlank { DesktopStorage.deviceName })
+                put("device_id", devId)
+                put("name", devName)
                 put("type", "DESKTOP")
+                put("public_key_base64", identity.publicKeySpkiBase64)
             }
 
             fun postClaim(base: String, path: String): Pair<Int, String> {
-                val conn = AuraCoreTls.openProtected(URI("$base$path"), twin?.pin).apply {
+                val conn = AuraCoreTls.openPinned(URI("$base$path"), requiredPin).apply {
                     requestMethod = "POST"
                     connectTimeout = 8_000
                     readTimeout = 8_000
@@ -218,12 +370,7 @@ class DesktopAuraCoreRepository(
                 return rc to text
             }
 
-            var (responseCode, responseText) = postClaim(cleanUrl, "/api/v1/link/claim")
-            if (responseCode == 404) {
-                val fallback = postClaim(cleanUrl, "/api/link/claim")
-                responseCode = fallback.first
-                responseText = fallback.second
-            }
+            val (responseCode, responseText) = postClaim(cleanUrl, "/api/v1/link/claim")
 
             if (responseCode !in 200..299) {
                 val errMsg = runCatching { JSONObject(responseText).optString("error") }.getOrNull().orEmpty()
@@ -250,15 +397,18 @@ class DesktopAuraCoreRepository(
             vault.put(AuraCoreTls.KEY_ACCESS_TOKEN, token)
             vault.put(AuraCoreTls.KEY_SERVER_ID, serverId)
             vault.put(AuraCoreTls.KEY_SERVER_NAME, serverName)
-            if (twin != null) {
+            vault.put(AuraCoreTls.KEY_TLS_PIN, requiredPin)
+            vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "false")
+            vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.CONNECTED.name)
+            vault.put(AuraCoreTls.KEY_CERT_EPOCH, "0")
+            if (normalizedInput.startsWith("http://", ignoreCase = true) && twin != null) {
                 vault.put(AuraCoreTls.KEY_PLAIN_URL, normalizedInput)
-                vault.put(AuraCoreTls.KEY_TLS_PIN, twin.pin)
             } else {
                 vault.remove(AuraCoreTls.KEY_PLAIN_URL)
-                vault.remove(AuraCoreTls.KEY_TLS_PIN)
             }
 
             publishCoreProfile()
+            renewDeviceCertificate()
             val info = loadSavedInfo()
             _connectionInfo.value = info
             refreshTailnet()
@@ -500,16 +650,30 @@ class DesktopAuraCoreRepository(
                 }.getOrNull()
             } ?: AuraMusicEngineStatus(available = true, service = "AuraMusicEngine")
 
-            // 2. Library summary
+            // 2. Library summary (AuraServer V1 uses /api/media/overview if /api/library is absent)
             var artistsCount = 0
             var albumsCount = 0
             var tracksCount = 0
-            httpGet(baseUrl, "/api/library", token)?.let { raw ->
+            val discoveredGenres = linkedSetOf<String>()
+            val libSummary = httpGet(baseUrl, "/api/library", token)
+            if (libSummary != null) {
                 runCatching {
-                    val obj = JSONObject(raw)
+                    val obj = JSONObject(libSummary)
                     artistsCount = obj.optInt("artists", 0)
                     albumsCount = obj.optInt("albums", 0)
                     tracksCount = obj.optInt("tracks", 0)
+                }
+            } else {
+                httpGet(baseUrl, "/api/media/overview?kind=audio&limit=50", token)?.let { ovRaw ->
+                    runCatching {
+                        val ov = JSONObject(ovRaw)
+                        tracksCount = ov.optJSONObject("counts")?.optInt("audio", 0) ?: 0
+                        val genresArr = ov.optJSONArray("genres") ?: JSONArray()
+                        for (i in 0 until genresArr.length()) {
+                            val g = genresArr.optString(i).trim()
+                            if (g.isNotBlank()) discoveredGenres.add(g)
+                        }
+                    }
                 }
             }
 
@@ -530,49 +694,115 @@ class DesktopAuraCoreRepository(
                 }
             }
 
+            // 0. AuraSync V1: idempotent migration + flush offline mutations + incremental delta pull (/api/v1/sync)
+            val deltaSummary = reconcileSyncLocked()
+
             val likedIds = mutableSetOf<String>()
             val likedTracks = mutableListOf<TrackItem>()
             val followedArtists = mutableListOf<FollowedArtist>()
             val playlists = mutableListOf<AuraCorePlaylist>()
+            val deletedPlaylistIds = linkedSetOf<String>()
             val remoteProfiles = mutableListOf<UserProfile>()
-            var syncActive = false
+            var syncActive = deltaSummary != null
+            var rawSnapshotObj: AuraSnapshot? = null
 
             // 3. Unified AuraConnect Snapshot (/api/auraconnect/snapshot) — profiles, tokens, & amp module
-            val snapResult = httpGetStatus(baseUrl, "/api/auraconnect/snapshot", token, profileId = activeSyncProfileId)
+            val snapReq = no.aura.sdk.AuraSdkBridge.buildSyncSnapshotGetRequest(baseUrl, token, activeSyncProfileId).getOrNull()
+            val snapResult = if (snapReq != null) {
+                executePinnedOrGuarded(snapReq, baseUrl, token, vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty())
+            } else {
+                httpGetStatus(baseUrl, "/api/auraconnect/snapshot", token, profileId = activeSyncProfileId)
+            }
             snapResult.second.takeIf { snapResult.first in 200..299 && it.isNotBlank() }?.let { raw ->
                 runCatching {
                     val snap = AuraJson.decodeFromString<AuraSnapshot>(raw)
-                    syncActive = true
-                    snap.core.profiles.forEachIndexed { idx, prof ->
-                        val localId = if (prof.id in setOf("p_admin", "main", "default", "profile_main")) "main" else prof.id
-                        val parsedAvatarIdx = prof.avatarKey.orEmpty().filter { it.isDigit() }.toIntOrNull() ?: idx
-                        remoteProfiles.add(
-                            UserProfile(
-                                id = localId,
-                                name = prof.name.ifBlank { "Profil ${idx + 1}" },
-                                avatarIndex = parsedAvatarIdx.coerceIn(0, AURA_PROFILE_AVATAR_COUNT - 1),
-                                customPhotoBase64 = prof.customAvatarBase64?.takeIf { it.isNotBlank() },
-                                isKids = prof.role == no.aura.connect.model.ProfileRole.GUEST,
-                            )
-                        )
-                    }
-                    snap.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)?.let { amp ->
-                        likedIds.addAll(amp.likedTrackIds)
-                        amp.followedArtistIds.forEach { aid ->
-                            val cleanName = aid.removePrefix("name:")
-                            if (cleanName.isNotBlank()) {
-                                followedArtists.add(
-                                    FollowedArtist(
-                                        name = cleanName,
-                                        imageUrl = "",
-                                        artistId = if (aid.startsWith("name:")) "" else aid,
-                                    )
+                    rawSnapshotObj = snap
+                    if (canonicalProfileId(snap.core.activeProfileId) == canonicalProfileId(activeSyncProfileId)) {
+                        syncActive = true
+                        snap.core.profiles.forEachIndexed { idx, prof ->
+                            val localId = if (prof.id in setOf("p_admin", "main", "default", "profile_main")) "main" else prof.id
+                            val parsedAvatarIdx = prof.avatarKey.orEmpty().filter { it.isDigit() }.toIntOrNull() ?: idx
+                            remoteProfiles.add(
+                                UserProfile(
+                                    id = localId,
+                                    name = prof.name.ifBlank { "Profil ${idx + 1}" },
+                                    avatarIndex = parsedAvatarIdx.coerceIn(0, AURA_PROFILE_AVATAR_COUNT - 1),
+                                    customPhotoBase64 = prof.customAvatarBase64?.takeIf { it.isNotBlank() },
+                                    isKids = prof.role == no.aura.connect.model.ProfileRole.GUEST,
                                 )
+                            )
+                        }
+                        // Parse authoritative `sync_state` (playlists + tombstones + favorites) if present
+                        val rawRootJson = JSONObject(raw)
+                        val syncStateObj = rawRootJson.optJSONObject("modules")?.optJSONObject("sync_state")
+                        if (syncStateObj != null) {
+                            parseSyncStateModule(syncStateObj, likedIds, likedTracks, playlists, deletedPlaylistIds)
+                        }
+                        snap.decodeModule<AuraAmpBundle>(AuraAmpBundle.MODULE_KEY)?.let { amp ->
+                            likedIds.addAll(amp.likedTrackIds)
+                            amp.followedArtistIds.forEach { aid ->
+                                val cleanName = aid.removePrefix("name:")
+                                if (cleanName.isNotBlank()) {
+                                    followedArtists.add(
+                                        FollowedArtist(
+                                            name = cleanName,
+                                            imageUrl = "",
+                                            artistId = if (aid.startsWith("name:")) "" else aid,
+                                        )
+                                    )
+                                }
                             }
+                        }
+                        val ampLib = rawRootJson.optJSONObject("modules")?.optJSONObject("amp_library")
+                        val profilePocket = ampLib?.optJSONObject("byProfile")?.optJSONObject(canonicalProfileId(activeSyncProfileId))
+                            ?: ampLib
+                        if (profilePocket != null) {
+                            parseAmpLibraryPocket(profilePocket, mediaBase, likedIds, likedTracks, playlists, deletedPlaylistIds)
                         }
                     }
                 }
             }
+            deltaSummary?.let { delta ->
+                deletedPlaylistIds.addAll(delta.playlistDeletes)
+                delta.updatedPlaylists.forEach { upd ->
+                    if (playlists.none { it.id == upd.id }) {
+                        playlists.add(
+                            AuraCorePlaylist(
+                                id = upd.id,
+                                title = upd.name,
+                                description = upd.description,
+                                coverUrl = upd.coverUrl,
+                                tracks = upd.tracks,
+                            )
+                        )
+                    }
+                }
+                delta.likedTracks.forEach { tr ->
+                    if (likedTracks.none { it.id == tr.id }) likedTracks.add(tr)
+                    likedIds.add(tr.id)
+                }
+            }
+            val finalSnapshotForMerge = rawSnapshotObj ?: AuraSnapshot(
+                snapshotId = "delta-${System.currentTimeMillis()}",
+                createdAt = System.currentTimeMillis(),
+                sourceApp = "auraserver",
+                sourceDeviceId = "auraserver",
+                core = no.aura.connect.model.CoreBundle(activeProfileId = canonicalProfileId(activeSyncProfileId), profiles = emptyList()),
+            )
+            val syncMerged = syncEngine.mergeSnapshotState(
+                activeProfileId = activeSyncProfileId,
+                snapshot = finalSnapshotForMerge,
+                incomingPlaylists = playlists.distinctBy { it.id },
+                incomingDeletedPlaylistIds = deletedPlaylistIds,
+                incomingLikedTracks = likedTracks.distinctBy { it.id },
+                incomingLikedIds = likedIds,
+                incomingFollows = followedArtists.distinctBy { it.name.lowercase() },
+            ).getOrNull()
+            val resolvedPlaylists = syncMerged?.playlists ?: playlists
+            val resolvedDeletedIds = syncMerged?.deletedPlaylistIds ?: deletedPlaylistIds
+            val resolvedLikedIds = syncMerged?.likedTrackIds ?: likedIds
+            val resolvedLikedTracks = syncMerged?.likedTracks ?: likedTracks
+            val resolvedFollows = syncMerged?.followedArtists ?: followedArtists
 
             // Also include any AuraCore SQLite profiles (/api/v1/profiles) if snapshot profiles were empty
             if (remoteProfiles.isEmpty()) {
@@ -601,22 +831,17 @@ class DesktopAuraCoreRepository(
                 }
             }
 
-            // 5. AuraMusicEngine library tracks (non-fatal if AuraMusicEngine is empty/disabled — never discard AuraSync!)
+            // 5. AuraMusicEngine / AuraServer library tracks (supports both V1 `tracks` and legacy `items`)
             val tracks = mutableListOf<TrackItem>()
             var offset = 0
             val pageSize = 500
             val maxTracks = 2500
             while (offset < maxTracks) {
-                val tracksRaw = httpGet(baseUrl, "/api/library/tracks?limit=$pageSize&offset=$offset&sort=added_desc", token)
+                val pageRes = fetchTracksPageLocked(baseUrl, token, mediaBase, "", "", pageSize, offset, likedIds)
                     ?: break
-                val tracksJson = runCatching { JSONObject(tracksRaw) }.getOrNull() ?: break
-                val trackItems = tracksJson.optJSONArray("items") ?: JSONArray()
-                if (trackItems.length() == 0) break
-                for (i in 0 until trackItems.length()) {
-                    val obj = trackItems.optJSONObject(i) ?: continue
-                    parseAmcTrack(mediaBase, obj, tracks.size + 1, likedIds)?.let(tracks::add)
-                }
-                if (trackItems.length() < pageSize) break
+                if (pageRes.first.isEmpty()) break
+                tracks.addAll(pageRes.first)
+                if (pageRes.first.size < pageSize || tracks.size >= pageRes.second) break
                 offset += pageSize
             }
 
@@ -631,7 +856,7 @@ class DesktopAuraCoreRepository(
                     ?: tracksByRawId[t.sourceRef]
                     ?: tracksByTitleArtist[normKey(t.title, t.artist)]
 
-            val enrichedPlaylists = playlists.map { pl ->
+            val enrichedPlaylists = resolvedPlaylists.map { pl ->
                 pl.copy(
                     tracks = pl.tracks.mapIndexed { idx, t ->
                         val matched = findLibraryMatch(t)
@@ -639,21 +864,23 @@ class DesktopAuraCoreRepository(
                     }
                 )
             }
-            val enrichedLikes = likedTracks.mapIndexed { idx, t ->
+            val enrichedLikes = resolvedLikedTracks.mapIndexed { idx, t ->
                 val matched = findLibraryMatch(t)
                 matched?.copy(number = idx + 1, isLiked = true) ?: t
             }
 
-            // 6. Albums
+            // 6. Albums (supports both AuraServer V1 `albums` without `id` and legacy `items`)
             val albums = mutableListOf<AlbumItem>()
             httpGet(baseUrl, "/api/library/albums?sort=recent&limit=500", token)?.let { raw ->
                 runCatching {
-                    val items = JSONObject(raw).optJSONArray("items") ?: JSONArray()
+                    val root = JSONObject(raw)
+                    val items = root.optJSONArray("albums") ?: root.optJSONArray("items") ?: JSONArray()
                     for (i in 0 until items.length()) {
                         val obj = items.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
                         val title = obj.optString("title").ifBlank { "Uten tittel" }
                         val artist = obj.optString("artist").ifBlank { "Ukjent artist" }
+                        val id = obj.optString("id").takeIf { it.isNotBlank() }
+                            ?: "${artist.trim().lowercase()}|${title.trim().lowercase()}".hashCode().toUInt().toString(16)
                         val year = obj.optInt("year", 0).let { if (it > 0) it.toString() else "" }
                         val coverRel = obj.optString("cover_url", "")
                         val coverUrl = if (coverRel.isNotBlank()) buildCoverUrl(mediaBase, coverRel) else ""
@@ -663,7 +890,7 @@ class DesktopAuraCoreRepository(
                                 title = title,
                                 artist = artist,
                                 year = year.ifBlank { "FLAC" },
-                                format = "FLAC • AuraMusicEngine",
+                                format = "FLAC • AuraServer",
                                 artwork = paletteForKey("$artist|$title"),
                                 coverUrl = coverUrl,
                                 artistId = obj.optString("artist_id", ""),
@@ -673,6 +900,18 @@ class DesktopAuraCoreRepository(
                     }
                 }
             }
+            val derivedArtists = tracks
+                .groupBy { it.artist.substringBefore(",").trim().ifBlank { "Unknown Artist" } }
+                .entries
+                .sortedByDescending { it.value.size }
+                .map { (artistName, list) ->
+                    no.aura.amp.desktop.model.ArtistSummary(
+                        name = artistName,
+                        imageUrl = list.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty(),
+                        artwork = paletteForKey(artistName),
+                        trackCount = list.size,
+                    )
+                }
 
             val updatedInfo = loadSavedInfo().copy(
                 artistsCount = artistsCount.takeIf { it > 0 } ?: tracks.map { it.artist }.distinct().size,
@@ -689,11 +928,11 @@ class DesktopAuraCoreRepository(
             _syncSnapshot.value = AuraSyncSnapshot(
                 active = syncActive,
                 lastSyncedMs = System.currentTimeMillis(),
-                likesCount = likedIds.size,
+                likesCount = resolvedLikedIds.size,
                 playlistsCount = enrichedPlaylists.size,
-                followedCount = followedArtists.size,
+                followedCount = resolvedFollows.size,
                 statusMessage = if (syncActive) {
-                    "AuraSync aktiv • ${likedIds.size} likte, ${enrichedPlaylists.size} spillelister, ${followedArtists.size} fulgte artister"
+                    "AuraSync V1 aktiv (rev ${syncEngine.lastRevision(activeSyncProfileId)}) • ${resolvedLikedIds.size} likte, ${enrichedPlaylists.size} spillelister, ${resolvedFollows.size} fulgte artister"
                 } else {
                     "AuraCore tilkoblet (AuraSync ikke rapportert)"
                 },
@@ -751,14 +990,21 @@ class DesktopAuraCoreRepository(
                     albums = albums,
                     playlists = enrichedPlaylists,
                     likedTracks = enrichedLikes,
-                    likedTrackIds = likedIds,
-                    followedArtists = followedArtists,
+                    likedTrackIds = resolvedLikedIds,
+                    followedArtists = resolvedFollows,
                     remoteProfiles = remoteProfiles,
                     musicVideos = musicVideos,
+                    artists = derivedArtists,
+                    genres = discoveredGenres.toList(),
+                    serverUnavailable = false,
+                    deletedPlaylistIds = resolvedDeletedIds,
                     connectionInfo = updatedInfo,
                 )
             )
         } catch (e: Exception) {
+            _connectionInfo.value = _connectionInfo.value.copy(
+                statusMessage = "AuraCore utilgjengelig — lokal musikk og Eclipse fungerer fortsatt",
+            )
             Result.failure(e)
         }
     }
@@ -800,6 +1046,71 @@ class DesktopAuraCoreRepository(
         proxyCoreStream(upstream, token)
     }
 
+    override suspend fun fetchTracksPage(
+        query: String,
+        genre: String,
+        limit: Int,
+        offset: Int,
+    ): Result<PagedAuraCoreTracks> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("AuraCore ikke tilkoblet"))
+        val plainUrl = vault.get(AuraCoreTls.KEY_PLAIN_URL)
+        val mediaBase = AuraCoreTls.mediaBase(plainUrl, baseUrl)
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildLibraryTracksRequest(
+            baseUrl = baseUrl,
+            token = token,
+            query = query.takeIf { it.isNotBlank() },
+            genre = genre.takeIf { it.isNotBlank() },
+            limit = limit,
+            offset = offset,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299 || body.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("AuraCore tracks unavailable (HTTP $code)"))
+        }
+        val json = JSONObject(body)
+        val arr = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+        val list = mutableListOf<TrackItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            parseAmcTrack(mediaBase, obj, offset + list.size + 1, emptySet())?.let(list::add)
+        }
+        val total = json.optInt("total", list.size)
+        Result.success(PagedAuraCoreTracks(list, total, offset, limit))
+    }
+
+    private fun fetchTracksPageLocked(
+        baseUrl: String,
+        token: String,
+        mediaBase: String,
+        query: String,
+        genre: String,
+        limit: Int,
+        offset: Int,
+        likedIds: Set<String>,
+    ): Pair<List<TrackItem>, Int>? {
+        val path = buildString {
+            append("/api/library/tracks?limit=$limit&offset=$offset&sort=added_desc")
+            if (query.isNotBlank()) append("&q=").append(URLEncoder.encode(query, "UTF-8"))
+            if (genre.isNotBlank()) append("&genre=").append(URLEncoder.encode(genre, "UTF-8"))
+        }
+        val raw = httpGet(baseUrl, path, token) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val arr = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+        val list = mutableListOf<TrackItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            parseAmcTrack(mediaBase, obj, offset + list.size + 1, likedIds)?.let(list::add)
+        }
+        val total = json.optInt("total", list.size)
+        return list to total
+    }
+
     override suspend fun search(query: String): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
         val baseUrl = vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
@@ -814,7 +1125,10 @@ class DesktopAuraCoreRepository(
             if (json.optBoolean("superseded", false)) return@withContext Result.success(emptyList())
             val mediaBase = AuraCoreTls.mediaBase(plainUrl, baseUrl)
             val libTracks = mutableListOf<TrackItem>()
-            val tracksArr = json.optJSONObject("library")?.optJSONArray("tracks") ?: JSONArray()
+            val tracksArr = json.optJSONArray("tracks")
+                ?: json.optJSONObject("library")?.optJSONArray("tracks")
+                ?: json.optJSONArray("items")
+                ?: JSONArray()
             for (i in 0 until tracksArr.length()) {
                 val obj = tracksArr.optJSONObject(i) ?: continue
                 parseAmcTrack(mediaBase, obj, i + 1, emptySet())?.let(libTracks::add)
@@ -826,31 +1140,292 @@ class DesktopAuraCoreRepository(
     }
 
     override suspend fun syncLike(track: TrackItem, isLiked: Boolean) = withContext(Dispatchers.IO) {
+        val pid = canonicalProfileId(activeSyncProfileId)
+        syncEngine.recordLike(pid, track, isLiked)
+        val flushed = flushPendingMutations(pid)
         val cur = _syncSnapshot.value
         _syncSnapshot.value = cur.copy(
             active = true,
             lastSyncedMs = System.currentTimeMillis(),
             likesCount = (cur.likesCount + if (isLiked) 1 else -1).coerceAtLeast(0),
+            statusMessage = if (flushed) cur.statusMessage else "Offline-kø: ${syncEngine.pendingMutationCount(pid)} endringer venter",
         )
     }
 
     override suspend fun syncFollow(artist: FollowedArtist, following: Boolean) = withContext(Dispatchers.IO) {
+        val pid = canonicalProfileId(activeSyncProfileId)
+        syncEngine.recordFollow(pid, artist, following)
+        val flushed = flushPendingMutations(pid)
         val cur = _syncSnapshot.value
         _syncSnapshot.value = cur.copy(
             active = true,
             lastSyncedMs = System.currentTimeMillis(),
             followedCount = (cur.followedCount + if (following) 1 else -1).coerceAtLeast(0),
+            statusMessage = if (flushed) cur.statusMessage else "Offline-kø: ${syncEngine.pendingMutationCount(pid)} endringer venter",
         )
     }
 
     override suspend fun syncPlaylist(playlist: UserPlaylist, isDelete: Boolean) = withContext(Dispatchers.IO) {
+        val pid = canonicalProfileId(activeSyncProfileId)
+        syncEngine.recordPlaylist(pid, playlist, isDelete)
+        val flushed = flushPendingMutations(pid)
         val cur = _syncSnapshot.value
-        _syncSnapshot.value = cur.copy(active = true, lastSyncedMs = System.currentTimeMillis())
+        _syncSnapshot.value = cur.copy(
+            active = true,
+            lastSyncedMs = System.currentTimeMillis(),
+            statusMessage = if (flushed) cur.statusMessage else "Offline-kø: ${syncEngine.pendingMutationCount(pid)} endringer venter",
+        )
     }
 
-    override suspend fun syncPlaylistItem(playlistId: String, track: TrackItem, isDelete: Boolean) = Unit
+    override suspend fun syncPlaylistItem(playlistId: String, track: TrackItem, isDelete: Boolean) {
+        withContext(Dispatchers.IO) {
+            val pid = canonicalProfileId(activeSyncProfileId)
+            syncEngine.recordPlaylistItem(pid, playlistId, track, isDelete)
+            flushPendingMutations(pid)
+        }
+    }
 
-    override suspend fun syncProgress(track: TrackItem, positionMs: Long, durationMs: Long, playing: Boolean) = Unit
+    override suspend fun syncProgress(track: TrackItem, positionMs: Long, durationMs: Long, playing: Boolean) {
+        withContext(Dispatchers.IO) {
+            val pid = canonicalProfileId(activeSyncProfileId)
+            syncEngine.recordProgress(pid, track, positionMs, durationMs, playing)
+            flushPendingMutations(pid)
+        }
+    }
+
+    override suspend fun reconcileSync(): Result<Unit> = withContext(Dispatchers.IO) {
+        syncEngine.migrateIfNeeded()
+        val res = reconcileSyncLocked()
+        if (res != null || activeCredentials() != null) Result.success(Unit)
+        else Result.failure(IllegalStateException("AuraCore unavailable — queued ${syncEngine.pendingMutationCount(activeSyncProfileId)} offline changes"))
+    }
+
+    private suspend fun reconcileSyncLocked(): DesktopAuraSyncEngine.DeltaApplyResult? {
+        syncEngine.migrateIfNeeded()
+        val (baseUrl, token) = activeCredentials() ?: return null
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val pid = canonicalProfileId(activeSyncProfileId)
+        flushPendingMutations(pid)
+
+        val cursor = syncEngine.lastRevision(pid)
+        val req = no.aura.sdk.AuraSdkBridge.buildSyncDeltaRequest(
+            baseUrl = baseUrl,
+            token = token,
+            profileId = pid,
+            sinceRevision = if (cursor > 0L) cursor else null,
+            limit = 250,
+        ).getOrNull() ?: return null
+
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return null
+        }
+        if (code !in 200..299 || body.isBlank()) return null
+        return syncEngine.applyDeltaResponse(pid, body).getOrNull()
+    }
+
+    private suspend fun flushPendingMutations(profileId: String): Boolean {
+        val (baseUrl, token) = activeCredentials() ?: return false
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val deviceId = getOrCreateDeviceId()
+        val pending = syncEngine.pendingMutations(profileId)
+        if (pending.isEmpty()) return true
+        var allOk = true
+        for (mut in pending) {
+            val req = if (mut.entityType == "progress") {
+                val trimmed = baseUrl.trimEnd('/')
+                no.aura.sdk.SdkHttpRequestDescriptor(
+                    method = "POST",
+                    url = "$trimmed/api/v1/sync/progress",
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "Content-Type" to "application/json",
+                        "Authorization" to "Bearer $token",
+                        "X-Profile-ID" to mut.profileId,
+                    ),
+                    bodyJson = mut.payloadJson,
+                )
+            } else {
+                no.aura.sdk.AuraSdkBridge.buildSyncDispatchRequest(
+                    baseUrl = baseUrl,
+                    token = token,
+                    profileId = mut.profileId,
+                    deviceId = deviceId,
+                    module = mut.module,
+                    action = mut.action,
+                    payloadJson = mut.payloadJson,
+                    timestampMs = mut.timestampMs,
+                ).getOrNull()
+            } ?: continue
+            val (code, _) = executePinnedOrGuarded(req, baseUrl, token, pin)
+            if (code == 401 || code == 403) {
+                markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+                return false
+            }
+            if (code in 200..299) {
+                syncEngine.acknowledgeMutation(mut.profileId, mut.id)
+            } else {
+                allOk = false
+                break
+            }
+        }
+        return allOk
+    }
+
+    private fun parseSyncStateModule(
+        syncStateObj: JSONObject,
+        likedIds: MutableSet<String>,
+        likedTracks: MutableList<TrackItem>,
+        playlists: MutableList<AuraCorePlaylist>,
+        deletedPlaylistIds: MutableSet<String>,
+    ) {
+        val favs = syncStateObj.optJSONArray("favorites") ?: JSONArray()
+        for (i in 0 until favs.length()) {
+            val f = favs.optJSONObject(i) ?: continue
+            val eid = f.optString("entity_id").ifBlank { f.optString("entityId") }
+            if (eid.isBlank()) continue
+            val liked = f.optBoolean("liked", true)
+            if (!liked) continue
+            val fullId = if (eid.startsWith("amc:") || eid.startsWith("deezer:") || eid.startsWith("local:")) eid else "amc:$eid"
+            likedIds.add(fullId)
+            val title = f.optString("title").ifBlank { fullId }
+            val artist = f.optString("artist").ifBlank { "AuraCore" }
+            if (likedTracks.none { it.id == fullId }) {
+                likedTracks.add(
+                    TrackItem(
+                        id = fullId,
+                        number = likedTracks.size + 1,
+                        title = title,
+                        artist = artist,
+                        album = "",
+                        durationSec = 180,
+                        qualityLabel = "FLAC",
+                        isLiked = true,
+                        artwork = paletteForKey("$artist|$title"),
+                        origin = if (fullId.startsWith("amc:")) "amc" else "deezer",
+                        sourceRef = fullId.removePrefix("amc:"),
+                    )
+                )
+            }
+        }
+        val pls = syncStateObj.optJSONArray("playlists") ?: JSONArray()
+        for (i in 0 until pls.length()) {
+            val pl = pls.optJSONObject(i) ?: continue
+            val plId = pl.optString("id").takeIf { it.isNotBlank() } ?: continue
+            if (pl.optBoolean("deleted", false)) {
+                deletedPlaylistIds.add(plId)
+                continue
+            }
+            val itemsArr = pl.optJSONArray("items") ?: JSONArray()
+            val ordered = (0 until itemsArr.length()).mapNotNull { idx ->
+                val it = itemsArr.optJSONObject(idx) ?: return@mapNotNull null
+                val mid = it.optString("media_id").ifBlank { it.optString("id") }
+                if (mid.isBlank()) return@mapNotNull null
+                val pos = it.optInt("position", idx)
+                val artist = it.optString("artist").ifBlank { "AuraCore" }
+                val album = it.optString("album", "")
+                val fullId = if (mid.startsWith("amc:") || mid.startsWith("deezer:") || mid.startsWith("local:")) mid else "amc:$mid"
+                pos to TrackItem(
+                    id = fullId,
+                    number = pos + 1,
+                    title = it.optString("title").ifBlank { fullId },
+                    artist = artist,
+                    album = album,
+                    durationSec = (it.optLong("duration_ms", 180_000L) / 1000L).toInt().coerceAtLeast(1),
+                    qualityLabel = "FLAC",
+                    artwork = paletteForKey("$artist|$album"),
+                    origin = it.optString("source", "amc"),
+                    sourceRef = fullId.removePrefix("amc:"),
+                )
+            }.sortedBy { it.first }.mapIndexed { idx, pair -> pair.second.copy(number = idx + 1) }
+
+            playlists.add(
+                AuraCorePlaylist(
+                    id = plId,
+                    title = pl.optString("title").ifBlank { "Spilleliste" },
+                    description = pl.optString("description", ""),
+                    coverUrl = ordered.firstOrNull()?.coverUrl.orEmpty(),
+                    tracks = ordered,
+                )
+            )
+        }
+    }
+
+    private fun parseAmpLibraryPocket(
+        profilePocket: JSONObject,
+        mediaBase: String,
+        likedIds: MutableSet<String>,
+        likedTracks: MutableList<TrackItem>,
+        playlists: MutableList<AuraCorePlaylist>,
+        deletedPlaylistIds: MutableSet<String>,
+    ) {
+        val likes = profilePocket.optJSONArray("likedTracks") ?: JSONArray()
+        for (i in 0 until likes.length()) {
+            val item = likes.optJSONObject(i) ?: continue
+            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+            likedIds.add(id)
+            if (likedTracks.none { it.id == id }) {
+                val artist = item.optString("artist").ifBlank { "Unknown Artist" }
+                val album = item.optString("album", "")
+                likedTracks.add(
+                    TrackItem(
+                        id = id,
+                        number = likedTracks.size + 1,
+                        title = item.optString("title").ifBlank { "Unknown Title" },
+                        artist = artist,
+                        album = album,
+                        durationSec = (item.optLong("durationMs", 180_000L) / 1000L).toInt().coerceAtLeast(1),
+                        qualityLabel = "FLAC",
+                        isLiked = true,
+                        artwork = paletteForKey("$artist|$album"),
+                        coverUrl = buildCoverUrl(mediaBase, item.optString("coverUrl", "")),
+                        origin = item.optString("origin", if (id.startsWith("amc:")) "amc" else "deezer"),
+                        sourceRef = id.removePrefix("amc:"),
+                    )
+                )
+            }
+        }
+        val pls = profilePocket.optJSONArray("playlists") ?: JSONArray()
+        for (i in 0 until pls.length()) {
+            val pl = pls.optJSONObject(i) ?: continue
+            val plId = pl.optString("id").takeIf { it.isNotBlank() } ?: continue
+            if (pl.optBoolean("deleted", false)) {
+                deletedPlaylistIds.add(plId)
+                continue
+            }
+            if (playlists.any { it.id == plId }) continue
+            val tracksArr = pl.optJSONArray("tracks") ?: JSONArray()
+            val parsed = (0 until tracksArr.length()).mapNotNull { idx ->
+                val tr = tracksArr.optJSONObject(idx) ?: return@mapNotNull null
+                val tid = tr.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val artist = tr.optString("artist").ifBlank { "Unknown Artist" }
+                val album = tr.optString("album", "")
+                TrackItem(
+                    id = tid,
+                    number = idx + 1,
+                    title = tr.optString("title").ifBlank { tid },
+                    artist = artist,
+                    album = album,
+                    durationSec = (tr.optLong("durationMs", 180_000L) / 1000L).toInt().coerceAtLeast(1),
+                    qualityLabel = "FLAC",
+                    artwork = paletteForKey("$artist|$album"),
+                    coverUrl = buildCoverUrl(mediaBase, tr.optString("coverUrl", "")),
+                    origin = tr.optString("origin", if (tid.startsWith("amc:")) "amc" else "deezer"),
+                    sourceRef = tid.removePrefix("amc:"),
+                )
+            }
+            playlists.add(
+                AuraCorePlaylist(
+                    id = plId,
+                    title = pl.optString("name").ifBlank { pl.optString("title", "Spilleliste") },
+                    description = pl.optString("subtitle").ifBlank { pl.optString("description", "") },
+                    coverUrl = buildCoverUrl(mediaBase, pl.optString("coverUrl", "")).ifBlank { parsed.firstOrNull()?.coverUrl.orEmpty() },
+                    tracks = parsed,
+                )
+            )
+        }
+    }
 
     override suspend fun syncProfile(profile: UserProfile) = withContext(Dispatchers.IO) {
         val (baseUrl, token) = activeCredentials() ?: return@withContext
@@ -949,10 +1524,20 @@ class DesktopAuraCoreRepository(
                 }
                 if (conn.responseCode in 200..299) {
                     val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+                    val blockBuf = StringBuilder()
                     while (currentCoroutineContext().isActive) {
                         val line = reader.readLine() ?: break
-                        if (line.startsWith("data:")) {
-                            onLibraryUpdated()
+                        if (line.isBlank()) {
+                            val block = blockBuf.toString()
+                            blockBuf.setLength(0)
+                            if (no.aura.sdk.AuraSdkBridge.parseSseFrame(block) != null) {
+                                onLibraryUpdated()
+                            }
+                        } else {
+                            blockBuf.appendLine(line)
+                            if (line.startsWith("data:")) {
+                                onLibraryUpdated()
+                            }
                         }
                     }
                 }
@@ -970,10 +1555,10 @@ class DesktopAuraCoreRepository(
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
         val guarded = vault.get(guardKey)
         if (guarded != null) {
-            runCatching { guardedExchange(guarded, baseUrl, token, "DELETE", "/api/link/me", null) }
+            runCatching { guardedExchange(guarded, baseUrl, token, "DELETE", "/api/v1/link/me", null) }
         } else if (baseUrl.isNotBlank() && token.isNotBlank()) {
             runCatching {
-                val conn = openAuthenticated(URI("${baseUrl.trimEnd('/')}/api/link/me"), token).apply {
+                val conn = openAuthenticated(URI("${baseUrl.trimEnd('/')}/api/v1/link/me"), token).apply {
                     requestMethod = "DELETE"
                     connectTimeout = 5_000
                     readTimeout = 5_000
@@ -996,10 +1581,331 @@ class DesktopAuraCoreRepository(
         publishCoreProfile()
     }
 
+    /**
+     * Renews this device's X.509 client certificate with P-256 Proof-of-Possession over pinned HTTPS,
+     * validates SPKI match, expiry, and monotonic epoch, and marks revocation on 401/403.
+     */
+    suspend fun renewDeviceCertificate(
+        challengeBytes: ByteArray = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) },
+        nowUnix: Long = System.currentTimeMillis() / 1000L,
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        if (!baseUrl.startsWith("https://", ignoreCase = true) || !AuraCoreTls.validPin(pin)) {
+            return@withContext Result.failure(IllegalStateException("Pinned HTTPS pairing required"))
+        }
+        val identity = ensureDeviceIdentity()
+        val reqDesc = no.aura.sdk.AuraSdkBridge.buildCertRenewRequest(
+            baseUrl = baseUrl,
+            token = token,
+            pkcs8Base64 = identity.pkcs8Base64,
+            spkiBase64 = identity.publicKeySpkiBase64,
+            challengeBytes = challengeBytes,
+        ).getOrElse { return@withContext Result.failure(it) }
+
+        val conn = AuraCoreTls.openPinned(URI(reqDesc.url), pin).apply {
+            requestMethod = reqDesc.method
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            reqDesc.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            doOutput = true
+            outputStream.use { it.write((reqDesc.bodyJson ?: "{}").toByteArray(Charsets.UTF_8)) }
+        }
+        val code = conn.responseCode
+        val bytes = runCatching {
+            (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+        }.getOrDefault(ByteArray(0))
+        val epochHdr = conn.getHeaderField("X-AuraGuard-Epoch")?.toLongOrNull()
+        val notAfterHdr = conn.getHeaderField("X-AuraGuard-Cert-NotAfter")?.toLongOrNull()
+        conn.disconnect()
+
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(IllegalStateException("Device revoked (HTTP $code)"))
+        }
+        if (code !in 200..299 || bytes.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Certificate renewal failed: HTTP $code"))
+        }
+
+        val lastEpoch = vault.get(AuraCoreTls.KEY_CERT_EPOCH)?.toLongOrNull() ?: 0L
+        val presentedEpoch = epochHdr ?: (lastEpoch + 1L)
+        val validation = AuraCoreTls.validateClientCertificate(
+            certDer = bytes,
+            expectedSpkiBase64 = identity.publicKeySpkiBase64,
+            lastEpoch = lastEpoch,
+            presentedEpoch = presentedEpoch,
+            nowUnix = nowUnix,
+            revoked = false,
+        )
+        if (!validation.valid) {
+            return@withContext Result.failure(
+                SecurityException("Invalid client certificate: ${validation.reason ?: "rejected"}")
+            )
+        }
+        val certB64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val parsedNotAfter = notAfterHdr ?: runCatching {
+            (java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertificate(bytes.inputStream()) as java.security.cert.X509Certificate).notAfter.time / 1000L
+        }.getOrDefault(0L)
+        vault.put(AuraCoreTls.KEY_CERT_DER_B64, certB64)
+        vault.put(AuraCoreTls.KEY_CERT_EPOCH, validation.nextEpoch.toString())
+        vault.put(AuraCoreTls.KEY_CERT_NOT_AFTER, parsedNotAfter.toString())
+        vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.AUTHENTICATED.name)
+        vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "false")
+        _connectionInfo.value = loadSavedInfo()
+        Result.success(validation.nextEpoch)
+    }
+
+    override suspend fun reconnect(): Result<AuraCoreConnectionInfo> = withContext(Dispatchers.IO) {
+        val verifyRes = verifySessionAndEpoch()
+        if (verifyRes.isFailure) {
+            val info = loadSavedInfo().copy(
+                statusMessage = verifyRes.exceptionOrNull()?.message ?: "Kunne ikke koble til AuraServer på nytt",
+            )
+            _connectionInfo.value = info
+            return@withContext Result.failure(verifyRes.exceptionOrNull() ?: IllegalStateException("Reconnect failed"))
+        }
+        refreshTailnet()
+        ensureAuraGuard()
+        val info = loadSavedInfo()
+        _connectionInfo.value = info
+        Result.success(info)
+    }
+
+    /** Verifies active session via `/api/v1/link/me` + local certificate epoch/expiry; handles revocation. */
+    suspend fun verifySessionAndEpoch(nowUnix: Long = System.currentTimeMillis() / 1000L): Result<no.aura.sdk.SdkConnectionState> =
+        withContext(Dispatchers.IO) {
+            val (baseUrl, token) = activeCredentials()
+                ?: return@withContext Result.success(no.aura.sdk.SdkConnectionState.DISCONNECTED)
+            val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+            if (!baseUrl.startsWith("https://", ignoreCase = true) || !AuraCoreTls.validPin(pin)) {
+                markDeviceRevoked("Ugyldig eller manglende TLS-pin — ny paring kreves")
+                return@withContext Result.failure(SecurityException("Insecure or unpinned session"))
+            }
+            val req = no.aura.sdk.AuraSdkBridge.buildLinkMeRequest(baseUrl, token)
+                .getOrElse { return@withContext Result.failure(it) }
+            val conn = AuraCoreTls.openPinned(URI(req.url), pin).apply {
+                requestMethod = req.method
+                connectTimeout = 6_000
+                readTimeout = 6_000
+                req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code == 401 || code == 403) {
+                markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+                return@withContext Result.success(no.aura.sdk.SdkConnectionState.REVOKED)
+            }
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("Session check HTTP $code"))
+            }
+
+            val certB64 = vault.get(AuraCoreTls.KEY_CERT_DER_B64).orEmpty()
+            val epoch = vault.get(AuraCoreTls.KEY_CERT_EPOCH)?.toLongOrNull() ?: 0L
+            val identity = ensureDeviceIdentity()
+            if (certB64.isBlank()) {
+                renewDeviceCertificate(nowUnix = nowUnix).getOrElse { return@withContext Result.failure(it) }
+            } else {
+                val der = runCatching { java.util.Base64.getDecoder().decode(certB64) }.getOrDefault(ByteArray(0))
+                val check = AuraCoreTls.validateClientCertificate(der, identity.publicKeySpkiBase64, epoch, epoch, nowUnix, false)
+                if (!check.valid) {
+                    renewDeviceCertificate(nowUnix = nowUnix).getOrElse { return@withContext Result.failure(it) }
+                }
+            }
+            vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.AUTHENTICATED.name)
+            _connectionInfo.value = loadSavedInfo()
+            Result.success(no.aura.sdk.SdkConnectionState.AUTHENTICATED)
+        }
+
+    data class RemoteHubCommandAck(
+        val commandId: String,
+        val duplicateIgnored: Boolean,
+        val targetDeviceId: String,
+        val action: String,
+        val queueRevision: Long,
+        val status: String,
+    )
+
+    suspend fun fetchRemoteSessions(): Result<JSONArray> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteDevicesRequest(baseUrl, token)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote sessions HTTP $code"))
+        }
+        val arr = runCatching { JSONObject(body).optJSONArray("sessions") }.getOrNull() ?: JSONArray()
+        Result.success(arr)
+    }
+
+    suspend fun publishRemotePlaybackState(stateJson: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteStateRequest(baseUrl, token, stateJson)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Unauthorized (HTTP $code)"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote state HTTP $code"))
+        }
+        Result.success(runCatching { JSONObject(body) }.getOrDefault(JSONObject()))
+    }
+
+    suspend fun dispatchRemoteCommand(
+        targetDeviceId: String,
+        action: String,
+        payloadJson: String? = null,
+        commandId: String = java.util.UUID.randomUUID().toString(),
+        expectedQueueRevision: Long? = null,
+    ): Result<RemoteHubCommandAck> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteCommandRequest(
+            baseUrl = baseUrl,
+            token = token,
+            targetDeviceId = targetDeviceId,
+            action = action,
+            payloadJson = payloadJson,
+            commandId = commandId,
+            expectedQueueRevision = expectedQueueRevision,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val (code, body) = executePinnedOrGuarded(req, baseUrl, token, pin)
+        if (code == 401 || code == 403) {
+            if (code == 401) markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+            return@withContext Result.failure(SecurityException("Remote command rejected (HTTP $code)"))
+        }
+        if (code == 409) {
+            return@withContext Result.failure(IllegalStateException("Queue revision conflict (HTTP 409): $body"))
+        }
+        if (code !in 200..299) {
+            return@withContext Result.failure(IllegalStateException("Remote command HTTP $code: $body"))
+        }
+        val obj = JSONObject(body)
+        Result.success(
+            RemoteHubCommandAck(
+                commandId = obj.optString("commandId", commandId),
+                duplicateIgnored = obj.optBoolean("duplicateIgnored", false),
+                targetDeviceId = obj.optString("targetDeviceId", targetDeviceId),
+                action = obj.optString("action", action),
+                queueRevision = obj.optLong("queueRevision", 0L),
+                status = obj.optString("status", "dispatched"),
+            )
+        )
+    }
+
+    suspend fun observeRemoteStream(
+        lastEventId: String? = null,
+        maxEvents: Int = Int.MAX_VALUE,
+        onEvent: (no.aura.sdk.SdkSseEvent) -> Unit,
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = activeCredentials()
+            ?: return@withContext Result.failure(IllegalStateException("Not paired"))
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        val req = no.aura.sdk.AuraSdkBridge.buildRemoteStreamRequest(baseUrl, token, lastEventId)
+            .getOrElse { return@withContext Result.failure(it) }
+        val conn = AuraCoreTls.openPinned(URI(req.url), pin).apply {
+            requestMethod = req.method
+            connectTimeout = 8_000
+            readTimeout = 30_000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        var latestId = lastEventId
+        var count = 0
+        try {
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                markDeviceRevoked("Enhetstilgangen ble tilbakekalt av AuraCore")
+                return@withContext Result.failure(SecurityException("Unauthorized stream (HTTP $code)"))
+            }
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("Remote stream HTTP $code"))
+            }
+            val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+            val blockBuf = StringBuilder()
+            while (currentCoroutineContext().isActive && count < maxEvents) {
+                val line = reader.readLine() ?: break
+                if (line.isBlank()) {
+                    val block = blockBuf.toString()
+                    blockBuf.setLength(0)
+                    no.aura.sdk.AuraSdkBridge.parseSseFrame(block)?.let { ev ->
+                        if (!ev.id.isNullOrBlank()) latestId = ev.id
+                        onEvent(ev)
+                        count++
+                    }
+                } else {
+                    blockBuf.appendLine(line)
+                }
+            }
+            Result.success(latestId)
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private suspend fun executePinnedOrGuarded(
+        req: no.aura.sdk.SdkHttpRequestDescriptor,
+        baseUrl: String,
+        token: String,
+        pin: String,
+    ): Pair<Int, String> {
+        activeGuardRecord()?.let { raw ->
+            val uri = URI(req.url)
+            val path = uri.rawPath + (uri.rawQuery?.let { "?$it" } ?: "")
+            return guardedExchange(raw, baseUrl, token, req.method, path, activeSyncProfileId, req.bodyJson)
+        }
+        val conn = AuraCoreTls.openPinned(URI(req.url), pin).apply {
+            requestMethod = req.method
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            setRequestProperty("X-Profile-ID", activeSyncProfileId)
+            if (req.bodyJson != null) {
+                doOutput = true
+                outputStream.use { it.write(req.bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        return try {
+            val rc = conn.responseCode
+            val text = runCatching {
+                (if (rc in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.getOrDefault("")
+            rc to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun markDeviceRevoked(reason: String = "Enheten er tilbakekalt. Par på nytt.") {
+        vault.remove(AuraCoreTls.KEY_ACCESS_TOKEN)
+        vault.remove(AuraCoreTls.KEY_CERT_DER_B64)
+        vault.remove(activeGuardVaultKey())
+        vault.put(AuraCoreTls.KEY_REPAIR_REQUIRED, "true")
+        vault.put(AuraCoreTls.KEY_CONN_STATE, no.aura.sdk.SdkConnectionState.REVOKED.name)
+        publishCoreProfile()
+        _connectionInfo.value = loadSavedInfo().copy(statusMessage = reason)
+    }
+
     private fun activeCredentials(): Pair<String, String>? {
+        if (vault.get(AuraCoreTls.KEY_REPAIR_REQUIRED) == "true") return null
         val baseUrl = vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
-        return if (baseUrl.isNotBlank() && token.isNotBlank()) baseUrl to token else null
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        return if (baseUrl.startsWith("https://", ignoreCase = true) && AuraCoreTls.validPin(pin) && token.isNotBlank()) {
+            baseUrl to token
+        } else null
     }
 
     private fun httpSend(baseUrl: String, path: String, method: String, token: String, body: JSONObject?): Boolean = runCatching {
@@ -1037,29 +1943,36 @@ class DesktopAuraCoreRepository(
     ): TrackItem? {
         val rawId = item.optString("id").takeIf { it.isNotBlank() } ?: return null
         val fullId = "amc:$rawId"
-        val title = item.optString("title").ifBlank { "Uten tittel" }
-        val artist = item.optString("artist").ifBlank { "Ukjent artist" }
+        val fileStem = item.optString("file_name").substringBeforeLast('.').trim()
+        val title = item.optString("title").ifBlank { fileStem }.ifBlank { "Uten tittel" }
+        val artist = item.optString("artist").ifBlank { item.optString("album_artist") }.ifBlank { "Ukjent artist" }
         val album = item.optString("album", "")
-        val coverRel = item.optString("cover_url", "")
+        val artId = item.optString("artwork_id", "").trim()
+        val coverRel = item.optString("cover_url", "").ifBlank {
+            if (artId.isNotBlank()) "/api/library/cover/$artId" else "/api/library/cover/$rawId"
+        }
         val coverUrl = if (coverRel.isNotBlank()) buildCoverUrl(mediaBase, coverRel) else ""
         val streamRel = item.optString("stream_url", "").ifBlank { "/api/library/stream/$rawId" }
         val rawStreamUrl = resolveUrl(mediaBase, streamRel)
         val token = vault.get(AuraCoreTls.KEY_ACCESS_TOKEN).orEmpty()
-        // Route AuraMusicEngine audio through AuraStreamProxy so libVLC gets Range-206 HTTP with Bearer auth & pinned TLS!
+        // Route AuraMusicEngine / AuraServer audio through AuraStreamProxy so libVLC gets Range-206 HTTP with Bearer auth & pinned TLS!
         val streamUrl = if (rawStreamUrl.isNotBlank()) {
             proxyCoreStream(rawStreamUrl, token)
         } else {
             ""
         }
-        val durationMs = item.optLong("duration_ms", 0L)
-        val format = item.optString("format", "").uppercase().ifBlank { "FLAC" }
-        val bitrate = item.optInt("bitrate", 0)
-        val sampleRate = item.optInt("sample_rate", 0)
+        val durationMs = item.optLong("duration_ms", 0L).takeIf { it > 0L }
+            ?: (item.optLong("duration_seconds", 0L) * 1000L)
+        val format = item.optString("codec").ifBlank {
+            item.optString("format").ifBlank { item.optString("extension") }
+        }.uppercase().ifBlank { "FLAC" }
+        val bitrateKbps = item.optInt("bitrate_kbps", 0).takeIf { it > 0 } ?: (item.optInt("bitrate", 0) / 1000)
+        val sampleRate = item.optInt("sample_rate_hz", 0).takeIf { it > 0 } ?: item.optInt("sample_rate", 0)
         val quality = buildList {
             add(format)
             if (sampleRate > 0) add("${sampleRate / 1000} kHz")
-            if (bitrate > 0) add("${bitrate / 1000} kbps")
-        }.joinToString(" • ").ifBlank { "FLAC • AuraMusicEngine" }
+            if (bitrateKbps > 0) add("$bitrateKbps kbps")
+        }.joinToString(" • ").ifBlank { "FLAC • AuraServer" }
 
         return TrackItem(
             id = fullId,
@@ -1102,18 +2015,28 @@ class DesktopAuraCoreRepository(
     private fun normalizeBaseUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isBlank()) return ""
-        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
         val uri = runCatching { URI(withScheme) }.getOrNull()
         val host = uri?.host.orEmpty()
-        return if (uri != null && uri.port == -1 && host.isNotBlank() && !withScheme.startsWith("https://")) {
-            "http://$host:8989"
+        return if (uri != null && uri.port == -1 && host.isNotBlank() && !trimmed.startsWith("http://", ignoreCase = true)) {
+            val literal = if (':' in host && !host.startsWith("[")) "[$host]" else host
+            "https://$literal:8443"
         } else {
             withScheme
         }
     }
 
     private fun openAuthenticated(uri: URI, token: String): HttpURLConnection {
-        val paired = URI(vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty())
+        val pairedUrl = vault.get(AuraCoreTls.KEY_SERVER_URL).orEmpty()
+        val pin = vault.get(AuraCoreTls.KEY_TLS_PIN).orEmpty()
+        require(pairedUrl.startsWith("https://", ignoreCase = true) && AuraCoreTls.validPin(pin)) {
+            "AuraCore requires verified TLS pinning."
+        }
+        val paired = URI(pairedUrl)
         require(activeGuardRecord() == null) { "This device requires AuraGuard." }
         require(AuraCoreTls.sameOrigin(paired, uri) && vault.get(AuraCoreTls.KEY_ACCESS_TOKEN) == token) {
             "AuraCore pairing changed."
@@ -1122,7 +2045,7 @@ class DesktopAuraCoreRepository(
             val route = tailnet?.api(uri.toURL())
             if (route != null) return (route.openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false }
         }
-        return AuraCoreTls.openProtected(uri, vault.get(AuraCoreTls.KEY_TLS_PIN))
+        return AuraCoreTls.openPinned(uri, pin)
     }
 
     private fun proxyGuardedMedia(base: String, token: String, path: String, key: String): String? {
