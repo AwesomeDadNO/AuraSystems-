@@ -73,6 +73,16 @@ private enum class DiscoveryCategory(val title: String) {
     TOP_50_NORWAY("Top 50 Norway"),
     NEW_MUSIC("New Music"),
     AURA_RECOMMENDED("Aura Recommended"),
+    MOOD_HAPPY("Happy ☀️"),
+    MOOD_CHILL("Chill 🌊"),
+    MOOD_FOCUS("Focus 🎧"),
+    MOOD_ENERGETIC("Energetic ⚡"),
+    MOOD_SAD("Sad 🌧️"),
+    MOOD_ROMANTIC("Romantic ❤️"),
+    MOOD_RELAXED("Relaxed ☁️"),
+    MOOD_SLEEP("Sleep 🌙"),
+    MOOD_MOTIVATED("Motivated 🎯"),
+    MOOD_PARTY("Party ✨"),
 }
 
 private enum class DiscoveryLayout { GRID, LIST }
@@ -344,6 +354,52 @@ fun SearchScreen(
                 }
             }
         } else {
+            // Play how you feel (Mood circular pills with icons)
+            Text(tr("Play how you feel"), style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary))
+            val moodsList = listOf(
+                DiscoveryCategory.MOOD_HAPPY to "☀️" to Color(0xFFE67E22),
+                DiscoveryCategory.MOOD_CHILL to "🌊" to Color(0xFF2980B9),
+                DiscoveryCategory.MOOD_FOCUS to "🎧" to Color(0xFF16A085),
+                DiscoveryCategory.MOOD_ENERGETIC to "⚡" to Color(0xFFD35400),
+                DiscoveryCategory.MOOD_SAD to "🌧️" to Color(0xFF5D6D7E),
+                DiscoveryCategory.MOOD_ROMANTIC to "❤️" to Color(0xFFC0392B),
+                DiscoveryCategory.MOOD_RELAXED to "☁️" to Color(0xFF27AE60),
+                DiscoveryCategory.MOOD_SLEEP to "🌙" to Color(0xFF8E44AD),
+                DiscoveryCategory.MOOD_MOTIVATED to "🎯" to Color(0xFFF39C12),
+                DiscoveryCategory.MOOD_PARTY to "✨" to Color(0xFFE91E63),
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(moodsList) { item ->
+                    val cat = item.first.first
+                    val icon = item.first.second
+                    val color = item.second
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.clickable { discoveryCategory = cat },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(color),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(icon, fontSize = 28.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            cat.title.substringBefore(" "),
+                            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AuraTextPrimary),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             Text(tr("Popular Categories"), style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AuraTextPrimary))
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -433,6 +489,16 @@ private fun DiscoveryCategoryScreen(
                 DiscoveryCategory.TOP_50_NORWAY -> MusicRepository.fetchTop50Norway(albumsAndEps = selectedTop50Tab == 1)
                 DiscoveryCategory.NEW_MUSIC -> MusicRepository.fetchLatestDeezerReleases()
                 DiscoveryCategory.AURA_RECOMMENDED -> MusicRepository.fetchAuraRecommendations(seedArtists)
+                DiscoveryCategory.MOOD_HAPPY -> MusicRepository.fetchCategoryTracks("happy feel good")
+                DiscoveryCategory.MOOD_CHILL -> MusicRepository.fetchCategoryTracks("chill acoustic lofi")
+                DiscoveryCategory.MOOD_FOCUS -> MusicRepository.fetchCategoryTracks("deep focus ambient")
+                DiscoveryCategory.MOOD_ENERGETIC -> MusicRepository.fetchCategoryTracks("workout running energy")
+                DiscoveryCategory.MOOD_SAD -> MusicRepository.fetchCategoryTracks("sad melancholy")
+                DiscoveryCategory.MOOD_ROMANTIC -> MusicRepository.fetchCategoryTracks("romantic love ballads")
+                DiscoveryCategory.MOOD_RELAXED -> MusicRepository.fetchCategoryTracks("relax slow calm")
+                DiscoveryCategory.MOOD_SLEEP -> MusicRepository.fetchCategoryTracks("sleep ambient bedtime")
+                DiscoveryCategory.MOOD_MOTIVATED -> MusicRepository.fetchCategoryTracks("motivation victory")
+                DiscoveryCategory.MOOD_PARTY -> MusicRepository.fetchCategoryTracks("party dance club")
             }.take(50)
         }
         loading = false

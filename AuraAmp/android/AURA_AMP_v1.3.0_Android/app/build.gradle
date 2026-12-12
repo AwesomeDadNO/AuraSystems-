@@ -27,8 +27,8 @@ android {
         buildConfigField 'String', 'SPOTIFY_CLIENT_ID', groovy.json.JsonOutput.toJson(apiKey('SPOTIFY_CLIENT_ID') ?: 'a9afa6f845ee4b99b0e903186d7e03e3')
         // Apple Music developer token: a signed ES256 JWT (max 6 months) — never the .p8 private key itself.
         buildConfigField 'String', 'APPLE_MUSIC_DEVELOPER_TOKEN', groovy.json.JsonOutput.toJson(apiKey('APPLE_MUSIC_DEVELOPER_TOKEN'))
-        versionCode (System.getenv('AURA_RELEASE_VERSION_CODE')?.toInteger() ?: 10326)
-        versionName '1.3.8-alpha'
+        versionCode (System.getenv('AURA_RELEASE_VERSION_CODE')?.toInteger() ?: 10327)
+        versionName '1.3.9-alpha'
         buildConfigField 'String', 'AURA_UPDATE_URL', groovy.json.JsonOutput.toJson(System.getenv('AURA_UPDATE_URL') ?: '')
     }
     // Signed releases require the same persistent key on every build.

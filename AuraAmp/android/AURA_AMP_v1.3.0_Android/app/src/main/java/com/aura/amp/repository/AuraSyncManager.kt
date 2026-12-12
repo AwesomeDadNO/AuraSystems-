@@ -583,7 +583,7 @@ object AuraSyncManager {
             (profilePocket["playlists"] as? JsonArray)?.forEach { el ->
                 val plObj = el as? JsonObject ?: return@forEach
                 val plId = plObj["id"]?.jsonPrimitive?.content.orEmpty()
-                if (plId.isBlank()) return@forEach
+                if (plId.isBlank() || remotePlaylists.any { it.id == plId }) return@forEach
                 val name = plObj["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Spilleliste" }
                 val desc = plObj["subtitle"]?.jsonPrimitive?.content.orEmpty()
                 val coverUrl = resolveUrl(mediaBase, plObj["coverUrl"]?.jsonPrimitive?.content.orEmpty())

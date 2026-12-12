@@ -11,6 +11,17 @@ For service-specific release notes, see also [AuraServer/CHANGELOG.md](AuraServe
 
 ### Added
 
+- **Phase 7 Recovery & Physical Acceptance Delivery (`AuraAmp Desktop`, `androidTv`, `android`):**
+  - **Version Bumps**: Mobile `1.3.9-alpha` (`versionCode 10327`), Desktop `1.0.11`, Android TV `1.0.4` (`versionCode 5`).
+  - **Exterminated Demo Content (AMP-BUG-016)**: Cleared all hardcoded The Weeknd and demo sample tracks from `AuraDesktopState` (`AuraModels.kt`), `PlaylistService.kt`, and `DesktopPlaylistStore.kt`. `newRelease` and catalog placeholders now strictly display genuine empty states or real provider tracks.
+  - **Track Selection vs Playing Identity (AMP-BUG-015)**: Separated track selection highlighting (`activeTrackOverride`) from active audio engine playback indicator in `AuraAmpApp.kt` and `AuraScaffold.kt`. Orange accent and equalizer bars now strictly key on `engineTrack?.id` and playback state.
+  - **Real Moods & Square Discover Shelves (AMP-FEATURE-031 / 040 / 041)**: Replaced duplicate genres with 10 real mood categories (☀️ Happy, 🌊 Chill, 🎧 Focus, ⚡ Energetic, 🌧️ Sad, ❤️ Romantic, ☁️ Relaxed, 🌙 Sleep, 🎯 Motivated, ✨ Party) in `CatalogService.kt` and Mobile `SearchScreen.kt`. Replaced vertical list shelves in `BrowseScreen.kt` with 142dp 1:1 square artwork horizontal scrolling rows.
+  - **Direct Library Import (AMP-FEATURE-030)**: Added `+ Add Music` (`Add Files`, `Add Folder`) dropdown directly beside `Play All` in the AuraMusic Library header on Desktop (`PlaylistsScreen.kt`), and `+ Add files` document picker in the AuraCore/Local header on Mobile (`LibraryScreen.kt`).
+  - **Local Audio Duration Parsing (AMP-BUG-017)**: Implemented Xing/CBR bitrate frame estimation for MP3 and RIFF/WAVE header chunk parsing in `AudioMetadataReader.kt`. Added safe fallback displaying `"--:--"` instead of `0:00`.
+  - **AuraSync Feedback Loop Prevention (AMP-BUG-006)**: Deduplicated sync pocket playlists in `AuraSyncManager.kt` and enforced `LinkedHashMap` keyed merge in `PlaylistManager.kt` to prevent duplicate playlist generation on Mobile.
+  - **Mobile Sonos Streaming Resilience (AMP-BUG-009)**: Resolved full cloud stream URLs asynchronously on IO dispatchers prior to invoking `AndroidSonosBridge.playOnSpeaker()`.
+  - **Runtime & Delivery Verification**: Built, packaged, and verified Mobile APK (`AuraAmp-v1.3.9-alpha-build10327.apk`), Desktop DMG (`AuraAmp-1.0.11.dmg`), and Android TV APK (`AuraAmp-TV-v1.0.4-build5.apk`). Installed and verified TV APK on Google TV Streamer over ADB.
+
 - **Phase 7 Physical Acceptance Fixes & Product Refinement (`AuraAmp Desktop`, `androidTv`, `android`):**
   - **DoD Policy**: Formally persisted the Definition of Done Mandatory Product Acceptance Policy into `AGENTS.md`.
   - **Version Bumps**: Mobile `1.3.8-alpha` (`versionCode 10326`), Desktop `1.0.10`, Android TV `1.0.3` (`versionCode 4`).

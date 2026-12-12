@@ -143,24 +143,24 @@ data class AuraDesktopState(
     val activeContextId: String = "home_trending",
     val historyBack: List<String> = emptyList(),
     val historyForward: List<String> = emptyList(),
-    val contexts: List<ContextCardModel> = DemoCatalog.contexts,
+    val contexts: List<ContextCardModel> = emptyList(),
     val trendingArtists: List<TrendingArtistItem> = emptyList(),
-    val trendingTracks: List<TrackItem> = DemoCatalog.popularTracks,
+    val trendingTracks: List<TrackItem> = emptyList(),
     val activeHeroIndex: Int = 0,
-    val artistName: String = "The Weeknd",
+    val artistName: String = "",
     val artistImageUrl: String = "",
     val artistArtwork: ArtworkPalette = DemoCatalog.artWeekndPortrait,
-    val artistAudioSpec: String = "FLAC 24-bit • 192 kHz",
-    val isFollowingArtist: Boolean = true,
-    val newRelease: TrackItem = DemoCatalog.newRelease,
-    val popularTracks: List<TrackItem> = DemoCatalog.popularTracks,
-    val albums: List<AlbumItem> = DemoCatalog.albums,
+    val artistAudioSpec: String = "",
+    val isFollowingArtist: Boolean = false,
+    val newRelease: TrackItem? = null,
+    val popularTracks: List<TrackItem> = emptyList(),
+    val albums: List<AlbumItem> = emptyList(),
     val libraryTracks: List<TrackItem> = emptyList(),
     val syncedLikedTracks: List<TrackItem> = emptyList(),
     val mediaServerTracks: List<TrackItem> = emptyList(),
     val localTracks: List<TrackItem> = emptyList(),
-    val chartsTracks: List<TrackItem> = DemoCatalog.playlistTracks,
-    val chartsAlbums: List<AlbumItem> = DemoCatalog.albums,
+    val chartsTracks: List<TrackItem> = emptyList(),
+    val chartsAlbums: List<AlbumItem> = emptyList(),
     val openAlbumTitle: String = "",
     val openAlbumArtist: String = "",
     val openAlbumTracks: List<TrackItem> = emptyList(),
@@ -169,19 +169,19 @@ data class AuraDesktopState(
     val sessionDescription: String = "Synchronized lossless listening across AuraBox TV & speakers — seamlessly in sync between living room and desktop.",
     val sessionStatus: String = "AURAPLAY v2 • READY",
     val sessionJoined: Boolean = false,
-    val sessionListeners: List<ListenerAvatar> = DemoCatalog.listeners,
-    val sessionTracks: List<TrackItem> = DemoCatalog.sessionTracks,
+    val sessionListeners: List<ListenerAvatar> = emptyList(),
+    val sessionTracks: List<TrackItem> = emptyList(),
     val playlistTitle: String = "AuraMusic Library",
-    val playlistTracks: List<TrackItem> = DemoCatalog.playlistTracks,
-    val currentTrackId: String = "t1",
-    val isPlaying: Boolean = true,
-    val progress: Float = 0.62f,
+    val playlistTracks: List<TrackItem> = emptyList(),
+    val currentTrackId: String = "",
+    val isPlaying: Boolean = false,
+    val progress: Float = 0f,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val activeAudioFormatLabel: String = "",
     val isShuffle: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.ALL,
-    val outputDevices: List<OutputDevice> = DemoCatalog.outputs,
+    val outputDevices: List<OutputDevice> = emptyList(),
     val showOutputPicker: Boolean = false,
     val showQuickPlaylistPicker: Boolean = false,
     val showEqualizerPopover: Boolean = false,
@@ -196,7 +196,7 @@ data class AuraDesktopState(
     val activeSourceContextId: String = "playlist_gold",
     val previousContextTitle: String = "",
     val previousContextId: String = "",
-    val activeQueueTracks: List<TrackItem> = DemoCatalog.popularTracks,
+    val activeQueueTracks: List<TrackItem> = emptyList(),
     val activeTrackOverride: TrackItem? = null,
     val playingArtistImageUrl: String = "",
     val musicVideos: List<MusicVideoItem> = emptyList(),
@@ -204,22 +204,41 @@ data class AuraDesktopState(
     val playbackNotice: String? = null,
 ) {
     val allTracks: List<TrackItem>
-        get() = (listOfNotNull(activeTrackOverride) + activeQueueTracks + syncedLikedTracks + localTracks + libraryTracks + mediaServerTracks + openAlbumTracks + trendingTracks + chartsTracks + popularTracks + sessionTracks + playlistTracks + newRelease)
+        get() = (listOfNotNull(activeTrackOverride) + activeQueueTracks + syncedLikedTracks + localTracks + libraryTracks + mediaServerTracks + openAlbumTracks + trendingTracks + chartsTracks + popularTracks + sessionTracks + playlistTracks + listOfNotNull(newRelease))
             .distinctBy { it.id }
 
     val currentTrack: TrackItem
         get() = activeTrackOverride?.takeIf { it.id == currentTrackId }
             ?: allTracks.firstOrNull { it.id == currentTrackId }
-            ?: popularTracks.first()
+            ?: allTracks.firstOrNull()
+            ?: TrackItem(
+                id = "",
+                number = 0,
+                title = "",
+                artist = "",
+                album = "",
+                durationSec = 0,
+                artwork = DemoCatalog.artMonochrome,
+            )
 
     val activeContext: ContextCardModel
-        get() = contexts.firstOrNull { it.id == activeContextId } ?: contexts.first()
+        get() = contexts.firstOrNull { it.id == activeContextId }
+            ?: contexts.firstOrNull()
+            ?: ContextCardModel(
+                id = "home_trending",
+                kind = ContextKind.HOME,
+                eyebrow = "TRENDING",
+                title = "HOME",
+            )
 
     val activeOutput: OutputDevice
-        get() = outputDevices.firstOrNull { it.active } ?: outputDevices.first()
+        get() = outputDevices.firstOrNull { it.active }
+            ?: outputDevices.firstOrNull()
+            ?: OutputDevice("local_desktop", "This Computer", "Local Audio", "Bit-perfect FLAC / MP3 / WAV", active = true, isLocalAudio = true)
 }
 
 fun formatDuration(seconds: Int): String {
+    if (seconds <= 0) return "--:--"
     val safe = seconds.coerceAtLeast(0)
     val m = safe / 60
     val s = safe % 60

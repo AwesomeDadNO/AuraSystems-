@@ -18,6 +18,9 @@ Bygg 106 er pakket og kontrollert lokalt. Installasjon og testing på fysiske en
 
 | App | Plattform og kanal | Siste pakke | Installert status |
 | --- | --- | --- | --- |
+| AuraAmp | Android release (P7 Recovery) | [1.3.9-alpha · bygg 10327](AuraAmp/P7-Recovery-Delivery/AuraAmp-v1.3.9-alpha-build10327.apk) | Bygget og signert release-APK. Klar for fysisk testing på Samsung Galaxy S26 Ultra. |
+| AuraAmp | Mac, macOS ARM64 (P7 Recovery) | [Desktop 1.0.11](AuraAmp/P7-Recovery-Delivery/AuraAmp-1.0.11.dmg) | ARM64 DMG bygget med oppdatert UI, ingen demodata, 1:1 oppdagelseshylle og rettet sporvalg. |
+| AuraAmp | Google TV / Android TV (P7 Recovery) | [1.0.4 · bygg 5](AuraAmp/P7-Recovery-Delivery/AuraAmp-TV-v1.0.4-build5.apk) | Installert og verifisert på Google TV Streamer over ADB (`192.168.10.239:5555`). |
 | AuraBox | Mac, Apple silicon | [1.1.0 · bygg 104](AuraBox/build104/AuraBox-1.1.0-build104-mac-arm64.dmg) | ARM64-DMG verifisert. Eksisterende Tailscale-noder holdes tilkoblet når nye OAuth-nøkler ikke kan utstedes. |
 | AuraBox | Google TV / Android TV Preview | [Bygg 85](AuraBox/AuraOS-TV-preview-build85.apk) | Bekreftet på Google TV Streamer (Popup-tastestyring + medietaster under film) |
 | AuraBox | Android Tablet release | [Release build](AuraBox/AuraBox_v1.2.5_AndroidTablet_release.apk) | Verifisert release-bygg med LocalIdentity, UDP Broadcast, ScopeRegistry (CRDT/HLC) og LAN-first fallback. |

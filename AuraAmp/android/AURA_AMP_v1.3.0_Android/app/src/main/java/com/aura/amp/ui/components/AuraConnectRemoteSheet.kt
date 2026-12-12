@@ -42,7 +42,9 @@ import com.aura.amp.data.DownloadManager
 import java.io.File
 import com.aura.amp.player.RepeatMode
 import com.aura.amp.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * AURA Connect (v1, canonical `feat/aura-connect-protocol`): finds AuraAmp TVs on the Wi-Fi by itself, connects with the 6-digit code the
@@ -51,6 +53,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun AuraConnectRemoteSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val connectedTo by AuraConnectManager.connectedTo.collectAsState()
     LaunchedEffect(Unit) {
         AuraConnectManager.init(context)
@@ -107,6 +110,7 @@ private fun DeviceSwitcher() {
     val activeSonos by AndroidSonosBridge.activeSpeaker.collectAsState()
     val currentTrack by AudioPlayerManager.currentTrack.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var confirmForget by remember { mutableStateOf<AuraConnectManager.PairedTv?>(null) }
     if (tvs.isEmpty() && sonosSpeakers.isEmpty()) return
 
@@ -140,11 +144,21 @@ private fun DeviceSwitcher() {
                             ?: DownloadManager.localFile(context, trk.id).takeIf { it.isFile }
                     } else null
 
-                    val streamUrlToUse = if (localFile != null && localFile.isFile) null
-                    else trk?.streamUrl?.ifBlank { trk.previewUrl }?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-
                     AudioPlayerManager.setMutedForCasting(true)
-                    AndroidSonosBridge.playOnSpeaker(sonos, localFile, streamUrlToUse, trk?.title ?: "AuraAmp")
+                    scope.launch(Dispatchers.IO) {
+                        val streamUrlToUse = if (localFile != null && localFile.isFile) {
+                            null
+                        } else if (trk != null) {
+                            val primaryUrl = trk.streamUrl.ifBlank { trk.previewUrl }
+                            val fallbackUrl = trk.previewUrl.ifBlank { trk.streamUrl }
+                            val resolved = if (trk.origin == "deezer" && trk.id.isNotBlank()) {
+                                com.aura.amp.repository.EclipseManager.resolveFullStreamUrl(context, trk, primaryUrl.ifBlank { fallbackUrl })
+                            } else primaryUrl.ifBlank { fallbackUrl }
+                            resolved.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        } else null
+
+                        AndroidSonosBridge.playOnSpeaker(sonos, localFile, streamUrlToUse, trk?.title ?: "AuraAmp")
+                    }
                 }, onForget = null)
         }
     }

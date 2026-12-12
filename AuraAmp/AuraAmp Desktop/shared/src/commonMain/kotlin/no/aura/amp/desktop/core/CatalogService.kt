@@ -62,6 +62,28 @@ data class BrowseGenre(
     val secondaryHex: Long,
 )
 
+data class BrowseMood(
+    val id: String,
+    val name: String,
+    val iconEmoji: String,
+    val searchTag: String,
+    val accentHex: Long,
+    val secondaryHex: Long,
+)
+
+fun defaultBrowseMoods(): List<BrowseMood> = listOf(
+    BrowseMood("mood_happy", "Happy", "☀️", "happy feel good", 0xFFE67E22, 0xFF873600),
+    BrowseMood("mood_chill", "Chill", "🌊", "chill acoustic lofi", 0xFF2980B9, 0xFF1B4F72),
+    BrowseMood("mood_focus", "Focus", "🎧", "deep focus ambient study", 0xFF16A085, 0xFF0E6251),
+    BrowseMood("mood_energetic", "Energetic", "⚡", "workout running energy", 0xFFD35400, 0xFF6E2C00),
+    BrowseMood("mood_sad", "Sad", "🌧️", "sad melancholy sorrow", 0xFF5D6D7E, 0xFF2C3E50),
+    BrowseMood("mood_romantic", "Romantic", "❤️", "romantic love ballads", 0xFFC0392B, 0xFF641E16),
+    BrowseMood("mood_relaxed", "Relaxed", "☁️", "relax slow evening calm", 0xFF27AE60, 0xFF145A32),
+    BrowseMood("mood_sleep", "Sleep", "🌙", "sleep ambient bedtime", 0xFF8E44AD, 0xFF4A235A),
+    BrowseMood("mood_motivated", "Motivated", "🎯", "motivation victory pump", 0xFFF39C12, 0xFF7D6608),
+    BrowseMood("mood_party", "Party", "✨", "party dance club celebration", 0xFFE91E63, 0xFF880E4F),
+)
+
 data class ResolvedAudioStream(
     val url: String,
     val formatLabel: String = "",

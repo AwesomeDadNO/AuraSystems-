@@ -941,6 +941,8 @@ fun AuraScaffold(
                                 onDisconnectSpotify = onDisconnectSpotify,
                                 onImportSpotifyPlaylist = onImportSpotifyPlaylist,
                                 onImportSpotifyLiked = onImportSpotifyLiked,
+                                onOpenLocalFiles = onOpenLocalFiles,
+                                onOpenLocalFolder = onOpenLocalFolder,
                                 contentFocusRequester = contentFocus,
                                 topCardsFocusRequester = topCardsFocus,
                                 dockPlayFocusRequester = dockPlayFocus,

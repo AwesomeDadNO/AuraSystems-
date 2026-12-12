@@ -95,17 +95,4 @@ class InMemoryPlaylistStore(
     }
 }
 
-fun defaultSamplePlaylists(): List<UserPlaylist> = listOf(
-    UserPlaylist(
-        id = "pl_late_night",
-        name = "Late Night • Hi-Res",
-        description = "Calm lossless listening for the evening.",
-        tracks = DemoCatalog.playlistTracks.take(3),
-    ),
-    UserPlaylist(
-        id = "pl_studio_ref",
-        name = "Studio Reference",
-        description = "Reference tracks for DAC and headphones.",
-        tracks = DemoCatalog.popularTracks.take(3),
-    ),
-)
+fun defaultSamplePlaylists(): List<UserPlaylist> = emptyList()

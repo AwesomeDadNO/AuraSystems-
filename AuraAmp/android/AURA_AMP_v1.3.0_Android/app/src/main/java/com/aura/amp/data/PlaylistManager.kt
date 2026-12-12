@@ -309,8 +309,8 @@ object PlaylistManager {
         val unsentPlaylists = mutableListOf<Playlist>()
         val unsentItems = mutableListOf<Pair<String, Track>>()
 
-        val mergedLists = mutableListOf<Playlist>()
-        val mergedMap = mutableMapOf<String, List<Track>>()
+        val mergedLists = LinkedHashMap<String, Playlist>()
+        val mergedMap = LinkedHashMap<String, List<Track>>()
 
         // 1. Keep local-only playlists that AuraCore has never seen before (and queue them to push up)
         for (localPl in currentLists) {
@@ -320,7 +320,7 @@ object PlaylistManager {
                     trackCount = localTracks.size,
                     subtitle = localPl.subtitle.ifBlank { "${localTracks.size} ${if (localTracks.size == 1) "Song" else "Songs"}" }
                 )
-                mergedLists.add(plWithCount)
+                mergedLists[localPl.id] = plWithCount
                 mergedMap[localPl.id] = localTracks
                 unsentPlaylists.add(plWithCount)
                 localTracks.forEach { t -> unsentItems.add(localPl.id to t) }
@@ -354,15 +354,16 @@ object PlaylistManager {
                 trackCount = finalTracks.size,
                 coverUrl = mergedCover
             )
-            mergedLists.add(mergedPl)
+            mergedLists[remotePl.id] = mergedPl
             mergedMap[remotePl.id] = finalTracks
         }
 
-        _userPlaylists.value = mergedLists
+        val finalLists = mergedLists.values.toList()
+        _userPlaylists.value = finalLists
         _playlistTracks.value = mergedMap
-        savePlaylists(context, mergedLists)
+        savePlaylists(context, finalLists)
         savePlaylistTracks(context, mergedMap)
-        rememberSyncedSet(context, syncedPlaylistsKey(profileId), mergedLists.map { it.id }.toSet())
+        rememberSyncedSet(context, syncedPlaylistsKey(profileId), finalLists.map { it.id }.toSet())
         val allItemKeys = buildSet {
             mergedMap.forEach { (plId, tracks) ->
                 tracks.forEach { t -> add("$plId|${t.id}") }

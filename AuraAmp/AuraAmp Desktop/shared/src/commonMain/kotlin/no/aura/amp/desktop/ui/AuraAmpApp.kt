@@ -1674,8 +1674,8 @@ fun AuraAmpApp(
             openAlbumTracks = toggleList(state.openAlbumTracks),
             libraryTracks = toggleList(state.libraryTracks),
             localTracks = toggleList(state.localTracks),
-            newRelease = if (state.newRelease.id == trackId) {
-                state.newRelease.copy(isLiked = !state.newRelease.isLiked).also { toggledTrack = it }
+            newRelease = if (state.newRelease?.id == trackId) {
+                state.newRelease?.copy(isLiked = !state.newRelease!!.isLiked)?.also { toggledTrack = it }
             } else {
                 state.newRelease
             },

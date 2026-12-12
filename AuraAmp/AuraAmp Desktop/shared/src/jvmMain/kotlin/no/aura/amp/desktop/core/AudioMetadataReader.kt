@@ -37,6 +37,7 @@ object AudioMetadataReader {
             when (file.extension.lowercase()) {
                 "mp3" -> readMp3Id3(file, cacheDir)
                 "flac" -> readFlac(file, cacheDir)
+                "wav" -> readWav(file)
                 else -> AudioFileMetadata()
             }
         }.getOrDefault(AudioFileMetadata())
@@ -57,6 +58,8 @@ object AudioMetadataReader {
         var album: String? = null
         var trackNum: Int? = null
         var coverUri: String? = null
+
+        var durationSec: Int? = null
 
         RandomAccessFile(file, "r").use { raf ->
             val header = ByteArray(10)
@@ -133,6 +136,9 @@ object AudioMetadataReader {
                     if (album == null) album = field(63, 30)
                 }
             }
+
+            // Estimate duration from MP3 frame header if available
+            durationSec = estimateMp3Duration(raf, file.length())
         }
 
         return AudioFileMetadata(
@@ -140,8 +146,75 @@ object AudioMetadataReader {
             artist = artist,
             album = album,
             trackNumber = trackNum,
+            durationSec = durationSec,
             coverFileUri = coverUri,
         )
+    }
+
+    private fun estimateMp3Duration(raf: RandomAccessFile, fileLength: Long): Int? {
+        return runCatching {
+            raf.seek(0)
+            val buf = ByteArray(8192)
+            val read = raf.read(buf)
+            var offset = 0
+            if (read >= 10 && buf[0] == 'I'.code.toByte() && buf[1] == 'D'.code.toByte() && buf[2] == '3'.code.toByte()) {
+                val tagSize = syncSafeInt(buf, 6)
+                offset = 10 + tagSize
+            }
+            if (offset >= fileLength) return null
+            raf.seek(offset.toLong())
+            val frameHdr = ByteArray(4)
+            if (raf.read(frameHdr) != 4) return null
+            if ((frameHdr[0].toInt() and 0xFF) == 0xFF && (frameHdr[1].toInt() and 0xE0) == 0xE0) {
+                val layer = (frameHdr[1].toInt() ushr 1) and 0x03
+                val bitrateIdx = (frameHdr[2].toInt() ushr 4) and 0x0F
+                val bitrates = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+                val kbps = bitrates.getOrNull(bitrateIdx) ?: 128
+                if (kbps > 0) {
+                    val audioBytes = fileLength - offset
+                    ((audioBytes * 8) / (kbps * 1000)).toInt().coerceAtLeast(1)
+                } else null
+            } else null
+        }.getOrNull()
+    }
+
+    private fun readWav(file: File): AudioFileMetadata {
+        return runCatching {
+            var durationSec: Int? = null
+
+        RandomAccessFile(file, "r").use { raf ->
+                val hdr = ByteArray(12)
+                if (raf.read(hdr) != 12) return AudioFileMetadata()
+                if (String(hdr, 0, 4, StandardCharsets.ISO_8859_1) != "RIFF" ||
+                    String(hdr, 8, 4, StandardCharsets.ISO_8859_1) != "WAVE") return AudioFileMetadata()
+                var byteRate = 0
+                var dataSize = 0L
+                val chunkHdr = ByteArray(8)
+                while (raf.filePointer + 8 <= file.length()) {
+                    if (raf.read(chunkHdr) != 8) break
+                    val chunkId = String(chunkHdr, 0, 4, StandardCharsets.ISO_8859_1)
+                    val chunkSize = (chunkHdr[4].toInt() and 0xFF) or
+                        ((chunkHdr[5].toInt() and 0xFF) shl 8) or
+                        ((chunkHdr[6].toInt() and 0xFF) shl 16) or
+                        ((chunkHdr[7].toInt() and 0xFF) shl 24)
+                    if (chunkId == "fmt " && chunkSize >= 16) {
+                        val fmt = ByteArray(chunkSize)
+                        raf.readFully(fmt)
+                        byteRate = (fmt[8].toInt() and 0xFF) or
+                            ((fmt[9].toInt() and 0xFF) shl 8) or
+                            ((fmt[10].toInt() and 0xFF) shl 16) or
+                            ((fmt[11].toInt() and 0xFF) shl 24)
+                    } else if (chunkId == "data") {
+                        dataSize = chunkSize.toLong()
+                        break
+                    } else {
+                        raf.seek(raf.filePointer + chunkSize)
+                    }
+                }
+                val duration = if (byteRate > 0 && dataSize > 0) (dataSize / byteRate).toInt().coerceAtLeast(1) else null
+                AudioFileMetadata(durationSec = duration, qualityLabel = "WAV • PCM")
+            }
+        }.getOrDefault(AudioFileMetadata())
     }
 
     private fun decodeId3Text(data: ByteArray): String {

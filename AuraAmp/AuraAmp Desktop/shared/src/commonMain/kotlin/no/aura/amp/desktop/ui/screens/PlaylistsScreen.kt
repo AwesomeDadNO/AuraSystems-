@@ -93,6 +93,8 @@ fun PlaylistsScreen(
     onDisconnectSpotify: () -> Unit = {},
     onImportSpotifyPlaylist: (idOrUrl: String, fallbackName: String) -> Unit = { _, _ -> },
     onImportSpotifyLiked: () -> Unit = {},
+    onOpenLocalFiles: () -> Unit = {},
+    onOpenLocalFolder: () -> Unit = {},
     contentFocusRequester: FocusRequester,
     topCardsFocusRequester: FocusRequester,
     dockPlayFocusRequester: FocusRequester,
@@ -516,6 +518,47 @@ fun PlaylistsScreen(
                 Spacer(Modifier.width(16.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (selectedPlaylistId == PLAYLIST_LIBRARY) {
+                        var showAddMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(AuraColors.CardSurface.copy(alpha = 0.85f))
+                                    .border(1.dp, AuraColors.Hairline, RoundedCornerShape(99.dp))
+                                    .clickable { showAddMenu = true }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "+ " + t("Add Music"),
+                                    color = AuraColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = showAddMenu,
+                                onDismissRequest = { showAddMenu = false },
+                            ) {
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(t("Add Files")) },
+                                    onClick = {
+                                        showAddMenu = false
+                                        onOpenLocalFiles()
+                                    },
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(t("Add Folder")) },
+                                    onClick = {
+                                        showAddMenu = false
+                                        onOpenLocalFolder()
+                                    },
+                                )
+                            }
+                        }
+                    }
                     if (selectedCustom != null) {
                         Box(
                             modifier = Modifier

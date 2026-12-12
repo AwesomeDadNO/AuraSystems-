@@ -43,7 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import no.aura.amp.desktop.core.BrowseGenre
+import no.aura.amp.desktop.core.BrowseMood
 import no.aura.amp.desktop.core.defaultBrowseGenres
+import no.aura.amp.desktop.core.defaultBrowseMoods
 import no.aura.amp.desktop.i18n.t
 import no.aura.amp.desktop.model.AlbumItem
 import no.aura.amp.desktop.model.TrackItem
@@ -113,7 +115,8 @@ fun BrowseScreen(
             )
         }
 
-        // Section 1: Play how you feel (Circular Mood Artwork)
+        // Section 1: Play how you feel (Circular Mood Artwork with Icons)
+        val moods = defaultBrowseMoods()
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 text = t("PLAY HOW YOU FEEL"),
@@ -126,13 +129,18 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                genres.forEach { genre ->
-                    val isSelected = selectedGenre?.id == genre.id
+                moods.forEach { mood ->
+                    val isSelected = selectedGenre?.id == mood.id
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clip(androidx.compose.foundation.shape.CircleShape)
-                            .clickable { onSelectGenre(if (isSelected) null else genre) }
+                            .clickable {
+                                onSelectGenre(
+                                    if (isSelected) null
+                                    else BrowseGenre(mood.id, mood.name, mood.searchTag, mood.accentHex, mood.secondaryHex)
+                                )
+                            }
                             .padding(4.dp),
                     ) {
                         Box(
@@ -141,7 +149,7 @@ fun BrowseScreen(
                                 .clip(androidx.compose.foundation.shape.CircleShape)
                                 .background(
                                     Brush.radialGradient(
-                                        listOf(Color(genre.accentHex), Color(genre.secondaryHex))
+                                        listOf(Color(mood.accentHex), Color(mood.secondaryHex))
                                     )
                                 )
                                 .border(
@@ -152,15 +160,13 @@ fun BrowseScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = genre.name.take(3).uppercase(),
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Black,
+                                text = mood.iconEmoji,
+                                fontSize = 32.sp,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = t(genre.name),
+                            text = t(mood.name),
                             color = if (isSelected) AuraColors.Accent else AuraColors.TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -333,47 +339,104 @@ fun BrowseScreen(
             }
         }
 
-        // Section 3: This week's freshest (Trending Tracks)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = t("THIS WEEK'S FRESHEST"),
-                color = AuraColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.3.sp,
-            )
-            trendingTracks.take(8).forEachIndexed { idx, track ->
-                BrowseTrackRow(
-                    rank = idx + 1,
-                    track = track,
-                    isCurrent = track.id == currentTrackId,
-                    isPlaying = isPlaying,
-                    onPlay = { onPlayTrack(track, trendingTracks) },
-                    onOpenArtist = { onOpenArtist(track.artist) },
-                    onToggleLike = { onToggleLike(track.id) },
+        // Section 3: This week's freshest (1:1 Artwork Cards Horizontal Shelf)
+        if (trendingTracks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = t("THIS WEEK'S FRESHEST"),
+                    color = AuraColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.3.sp,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    trendingTracks.take(12).forEach { track ->
+                        Column(
+                            modifier = Modifier
+                                .width(142.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPlayTrack(track, trendingTracks) },
+                        ) {
+                            AuraArtworkImage(
+                                imageUrl = track.coverUrl,
+                                palette = track.artwork,
+                                contentDescription = track.title,
+                                modifier = Modifier.size(142.dp).clip(RoundedCornerShape(10.dp)),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = track.title,
+                                color = if (track.id == currentTrackId) AuraColors.Accent else AuraColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artist,
+                                color = AuraColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenArtist(track.artist) },
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Section 4: Today's hits
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = t("TODAY'S HITS"),
-                color = AuraColors.Accent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.3.sp,
-            )
-            (if (genreTracks.isNotEmpty()) genreTracks else trendingTracks).take(10).forEachIndexed { idx, track ->
-                BrowseTrackRow(
-                    rank = idx + 1,
-                    track = track,
-                    isCurrent = track.id == currentTrackId,
-                    isPlaying = isPlaying,
-                    onPlay = { onPlayTrack(track, if (genreTracks.isNotEmpty()) genreTracks else trendingTracks) },
-                    onOpenArtist = { onOpenArtist(track.artist) },
-                    onToggleLike = { onToggleLike(track.id) },
+        // Section 4: Today's hits (1:1 Artwork Cards Horizontal Shelf)
+        val hitsPool = if (genreTracks.isNotEmpty()) genreTracks else trendingTracks
+        if (hitsPool.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = t("TODAY'S HITS"),
+                    color = AuraColors.Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.3.sp,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    hitsPool.take(12).forEach { track ->
+                        Column(
+                            modifier = Modifier
+                                .width(142.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPlayTrack(track, hitsPool) },
+                        ) {
+                            AuraArtworkImage(
+                                imageUrl = track.coverUrl,
+                                palette = track.artwork,
+                                contentDescription = track.title,
+                                modifier = Modifier.size(142.dp).clip(RoundedCornerShape(10.dp)),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = track.title,
+                                color = if (track.id == currentTrackId) AuraColors.Accent else AuraColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artist,
+                                color = AuraColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenArtist(track.artist) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
